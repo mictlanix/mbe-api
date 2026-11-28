@@ -284,6 +284,58 @@ async def test_reject_records_the_reason_and_returns_to_draft_keeping_the_serial
     assert (response.status_code, response.json()['serial']) == (200, 1)
 
 
+async def test_the_latest_rejection_shows_until_an_approval(client, db, seeded):
+    """#352: the newest rejection's reason on the request and its list rows, null once approved."""
+    request = await _submitted(client, 1)
+    response = await client.get(f'{URL}/{request}')
+    assert (response.json()['rejection_reason'], response.json()['rejected_by']) == (None, None)
+
+    await client.post(f'{URL}/{request}/reject', json={'reason': 'Primera'})
+    await client.post(f'{URL}/{request}/submit')
+    response = await client.post(f'{URL}/{request}/reject', json={'reason': 'Segunda'})
+    body = response.json()
+    assert (body['rejection_reason'], body['rejected_by']) == ('Segunda', 1)
+    assert body['rejection_time'] is not None
+    # Another source-4 entry is not a rejection.
+    db.add(
+        Incidence(
+            source=int(SourceType.PURCHASE_REQUEST),
+            instance_id=request,
+            modification_time=seed.WHEN.replace(year=2099),
+            updater=1,
+            content='Something else',
+            comment='Not a rejection',
+        )
+    )
+    await db.commit()
+
+    # Resubmitted and still pending: the approver sees what was asked to change.
+    response = await client.post(f'{URL}/{request}/submit')
+    assert (response.json()['status'], response.json()['rejection_reason']) == (
+        'submitted',
+        'Segunda',
+    )
+    row = next(
+        item
+        for item in (await client.get(f'{URL}/approval-queue')).json()['items']
+        if item['purchase_request_id'] == request
+    )
+    assert (row['rejection_reason'], row['rejected_by']) == ('Segunda', 1)
+
+    body = (await client.post(f'{URL}/{request}/approve')).json()
+    assert (body['rejection_reason'], body['rejected_by'], body['rejection_time']) == (
+        None,
+        None,
+        None,
+    )
+    (row,) = [
+        item
+        for item in (await client.get(URL, params={'status': 'approved'})).json()['items']
+        if item['purchase_request_id'] == request
+    ]
+    assert row['rejection_reason'] is None
+
+
 async def test_bulk_approve_reports_each_id(client, db, seeded):
     first = await _submitted(client, 1)
     draft = await _draft(client)

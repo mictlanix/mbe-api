@@ -38,6 +38,7 @@ async def _receipt_or_404(db: AsyncSession, receipt_id: int):  # noqa: ANN202
 async def list_inventory_receipts(
     receipt_status: str | None = Query(None, alias='status'),
     warehouse: int | None = Query(None),
+    purchase_order: int | None = Query(None),
     skip: int = Query(0, ge=0),
     limit: int = Query(20, ge=1, le=100),
     current: CurrentUser = Depends(_READ),
@@ -49,6 +50,7 @@ async def list_inventory_receipts(
         current=current,
         status=receipt_status,
         warehouse=warehouse,
+        purchase_order=purchase_order,
         skip=skip,
         limit=limit,
     )

@@ -372,7 +372,15 @@ async def test_skipped_lines_and_generated_receipts_come_through() -> None:
     _auth()
     order = _order(
         skipped=[{'purchase_request_detail': 11, 'reason': 'Already on order 4'}],
-        receipts=[{'inventory_receipt_id': 8, 'warehouse': 2, 'facility': 1, 'line_count': 3}],
+        receipts=[
+            {
+                'inventory_receipt_id': 8,
+                'warehouse': 2,
+                'facility': 1,
+                'line_count': 3,
+                'status': 'draft',
+            }
+        ],
     )
     with _service(order):
         async with _client() as client:
@@ -383,7 +391,13 @@ async def test_skipped_lines_and_generated_receipts_come_through() -> None:
         {'purchase_request_detail': 11, 'reason': 'Already on order 4'}
     ]
     assert response.json()['receipts'] == [
-        {'inventory_receipt_id': 8, 'warehouse': 2, 'facility': 1, 'line_count': 3}
+        {
+            'inventory_receipt_id': 8,
+            'warehouse': 2,
+            'facility': 1,
+            'line_count': 3,
+            'status': 'draft',
+        }
     ]
 
 

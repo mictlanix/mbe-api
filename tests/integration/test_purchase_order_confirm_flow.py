@@ -212,6 +212,50 @@ async def test_receiving_progress_and_the_complementary_receipt(client, db, seed
     assert [Decimal(ln['quantity']) for ln in response.json()['lines']] == [Decimal('3')]
 
 
+async def test_an_order_lists_every_receipt_with_its_status(client, db, seeded):
+    """#355: the order's receipts on every read, complementary and cancelled ones included."""
+    setup, vendor, _ = await _setup(db)
+    order, _ = await seed.purchase_order(
+        db, lines=[(setup.stockable, '5', setup.a.warehouse)], completed=False, supplier=vendor
+    )
+    other, _ = await seed.purchase_order(
+        db, lines=[(setup.stockable, '1', setup.a.warehouse)], completed=False, supplier=vendor
+    )
+    await client.post(f'{URL}/{order}/confirm')
+    await client.post(f'{URL}/{other}/confirm')
+    (receipt,) = await _receipts(db, order)
+    first = receipt.inventory_receipt_id
+    (line,) = await _receipt_lines(db, first)
+
+    def listed(body):  # noqa: ANN001, ANN202
+        return [
+            (g['inventory_receipt_id'], g['warehouse'], g['facility'], g['line_count'], g['status'])
+            for g in body['receipts']
+        ]
+
+    a = (setup.a.warehouse, setup.a.facility, 1)
+    assert listed((await client.get(f'{URL}/{order}')).json()) == [(first, *a, 'draft')]
+
+    await client.put(f'{RECEIPTS}/{first}/lines/{line.receipt_detail_id}', json={'quantity': '2'})
+    assert (await client.post(f'{RECEIPTS}/{first}/confirm')).status_code == 200
+    second = (await client.post(f'{RECEIPTS}/{first}/complementary')).json()
+    second = second['inventory_receipt_id']
+    assert (await client.post(f'{RECEIPTS}/{second}/cancel')).status_code == 200
+
+    assert listed((await client.get(f'{URL}/{order}')).json()) == [
+        (first, *a, 'completed'),
+        (second, *a, 'cancelled'),
+    ]
+
+    response = await client.get(RECEIPTS, params={'purchase_order': order})
+    assert response.status_code == 200, response.text
+    assert [(r['inventory_receipt_id'], r['status']) for r in response.json()['items']] == [
+        (second, 'cancelled'),
+        (first, 'completed'),
+    ]
+    assert response.json()['total'] == 2
+
+
 async def test_a_receipt_of_a_po_keeps_its_warehouse(client, db, seeded):
     setup, vendor, _ = await _setup(db)
     order, _ = await seed.purchase_order(
