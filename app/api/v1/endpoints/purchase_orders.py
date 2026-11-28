@@ -258,3 +258,33 @@ async def email_purchase_order(
         db, order, data.to, data.message, mailer=mailer, current=current
     )
     return QuoteEmailResponse(recipients=data.to, sent_at=sent_at)
+
+
+@router.get('/{order_id}/quotation', response_class=Response, responses=rendering.PDF_RESPONSE)
+async def print_purchase_order_quotation(
+    order_id: int,
+    _: CurrentUser = Depends(_READ),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    """The letter-size solicitud de cotización of a draft PO, without prices (#356)."""
+    order = await _order_or_404(db, order_id)
+    pdf, _context = await service.quotation(db, order)
+    return rendering.pdf_response(pdf, f'solicitud-cotizacion-{order.purchase_order_id:08d}.pdf')
+
+
+@router.post('/{order_id}/quotation/email', response_model=QuoteEmailResponse)
+async def email_purchase_order_quotation(
+    order_id: int,
+    data: PurchaseOrderEmailRequest,
+    current: CurrentUser = Depends(_UPDATE),
+    mailer: mail.Mailer | None = Depends(mail.get_mailer),
+    db: AsyncSession = Depends(get_db),
+) -> QuoteEmailResponse:
+    """Send a draft PO's quotation request to 1–10 addresses, and record the send (#356)."""
+    if mailer is None:
+        raise DomainError(ErrorCode.EMAIL_NOT_CONFIGURED, 'Email is not configured')
+    order = await _order_or_404(db, order_id)
+    sent_at = await service.email_quotation(
+        db, order, data.to, data.message, mailer=mailer, current=current
+    )
+    return QuoteEmailResponse(recipients=data.to, sent_at=sent_at)

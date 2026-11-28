@@ -380,9 +380,10 @@ Spec 039. The PAC's own text is never a catalog value, with the one exception of
 | `purchase_order.already_cancelled` | 409 | — | The purchase order was already cancelled. |
 | `purchase_order.confirmed_cannot_cancel` | 409 | — | A confirmed purchase order cannot be cancelled. |
 | `purchase_order.line_without_quantity` | 409 | product_code: str | A line has no quantity at confirmation. |
-| `purchase_order.no_lines` | 409 | — | A purchase order cannot be confirmed without lines. |
-| `purchase_order.no_supplier` | 409 | — | A purchase order cannot be confirmed without a supplier. |
+| `purchase_order.no_lines` | 409 | — | A purchase order cannot be confirmed, or a quotation requested, without lines. |
+| `purchase_order.no_supplier` | 409 | — | A purchase order cannot be confirmed, or a quotation requested, without a supplier. |
 | `purchase_order.not_confirmed` | 409 | purchase_order_id: int | The purchase order is not confirmed. |
+| `purchase_order.not_draft` | 409 | purchase_order_id: int | The purchase order is confirmed or cancelled, so it has no quotation request. |
 | `purchase_order.nothing_pending` | 409 | supplier_id: int, facility_id: int | No approved request lines are pending for this supplier and facility. |
 | `purchase_order.nothing_to_add` | 409 | purchase_request_id: int | All the request's lines are already on a purchase order. |
 | `purchase_order.request_not_approved` | 409 | purchase_request_id: int | The purchase request is not approved, so its lines cannot be ordered. |

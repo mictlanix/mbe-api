@@ -297,6 +297,7 @@ class ErrorCode(StrEnum):
     PURCHASE_ORDER_NO_LINES = 'purchase_order.no_lines', 409
     PURCHASE_ORDER_NO_SUPPLIER = 'purchase_order.no_supplier', 409
     PURCHASE_ORDER_NOT_CONFIRMED = 'purchase_order.not_confirmed', 409
+    PURCHASE_ORDER_NOT_DRAFT = 'purchase_order.not_draft', 409
     PURCHASE_ORDER_NOTHING_PENDING = 'purchase_order.nothing_pending', 409
     PURCHASE_ORDER_NOTHING_TO_ADD = 'purchase_order.nothing_to_add', 409
     PURCHASE_ORDER_REQUEST_NOT_APPROVED = 'purchase_order.request_not_approved', 409
