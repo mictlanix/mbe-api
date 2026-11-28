@@ -31,6 +31,10 @@ from app.services.customer_refund_service import (
 from app.services.customer_refund_service import (
     attach_summary_totals as refund_summary_totals,
 )
+from app.services.purchase_order_service import order_receipts
+from app.services.purchase_request_service import (
+    attach_last_rejections as request_last_rejections,
+)
 from app.services.sales_order_service import (
     attach_customer_names as order_customer_names,
 )
@@ -463,6 +467,49 @@ class TestPaymentLastRejections:
         assert db.execute.await_count == 1
         assert payments[0].__dict__['last_rejection']['reason'] == 'new'
         assert all(p.__dict__['last_rejection'] is None for p in payments[1:])
+
+
+class TestPurchaseRequestLastRejections:
+    """#352 — one query for the page's rejections; an approved request needs none."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('size', PAGE_SIZES)
+    async def test_one_query_regardless_of_page_size(self, size: int) -> None:
+        requests = [SimpleNamespace(purchase_request_id=i, approved=False) for i in range(size)]
+        older = SimpleNamespace(instance_id=0, comment='old', updater=1, modification_time=1)
+        newer = SimpleNamespace(instance_id=0, comment='new', updater=2, modification_time=2)
+        db = _db(_rows([older, newer]))
+
+        await request_last_rejections(db, requests)
+
+        assert db.execute.await_count == 1
+        assert (requests[0].rejection_reason, requests[0].rejected_by) == ('new', 2)
+        assert all(r.rejection_reason is None for r in requests[1:])
+
+    @pytest.mark.asyncio
+    async def test_a_page_of_approved_requests_issues_no_query(self) -> None:
+        requests = [SimpleNamespace(purchase_request_id=i, approved=True) for i in range(5)]
+        db = _db()
+
+        await request_last_rejections(db, requests)
+
+        assert db.execute.await_count == 0
+        assert all(r.rejection_time is None for r in requests)
+
+
+class TestPurchaseOrderReceipts:
+    """#355 — an order's receipts and their line counts in one query, however many there are."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('size', PAGE_SIZES)
+    async def test_one_query_regardless_of_receipt_count(self, size: int) -> None:
+        rows = [(i, 1, 1, i % 2 == 0, False, 3) for i in range(size)]
+        db = _db(_rows(rows))
+
+        receipts = await order_receipts(db, 7)
+
+        assert db.execute.await_count == 1
+        assert [r['status'] for r in receipts[:2]] == ['completed', 'draft'][: len(receipts)]
 
 
 class TestInventoryDocumentNames:

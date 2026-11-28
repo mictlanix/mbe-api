@@ -866,7 +866,6 @@ async def confirm(db: AsyncSession, order_id: int, *, current: CurrentUser) -> P
         )
 
         now = local_now()
-        generated = []
         for warehouse, pending_lines in plan.items():
             receipt = InventoryReceipt(
                 facility=facilities[warehouse],
@@ -894,14 +893,6 @@ async def confirm(db: AsyncSession, order_id: int, *, current: CurrentUser) -> P
                         product_name=product.name,
                     )
                 )
-            generated.append(
-                {
-                    'inventory_receipt_id': receipt.inventory_receipt_id,
-                    'warehouse': warehouse,
-                    'facility': facilities[warehouse],
-                    'line_count': len(pending_lines),
-                }
-            )
 
         warnings = zero_price_warnings(lines)
         order.completed = True
@@ -909,7 +900,6 @@ async def confirm(db: AsyncSession, order_id: int, *, current: CurrentUser) -> P
         order.modification_time = now
         await db.commit()
     order.__dict__['warnings'] = warnings
-    order.__dict__['receipts'] = generated
     return order
 
 
@@ -933,6 +923,41 @@ async def received_on_confirmed(db: AsyncSession, order_lines: Iterable[int]) ->
         .group_by(detail.purchase_order_detail)
     )
     return dict(rows.all())
+
+
+async def order_receipts(db: AsyncSession, order_id: int) -> list[dict[str, Any]]:
+    """Every receipt of the order, complementary and cancelled ones included, one query (#355)."""
+    receipt, detail = InventoryReceipt, InventoryReceiptDetail
+    rows = await db.execute(
+        select(
+            receipt.inventory_receipt_id,
+            receipt.warehouse,
+            receipt.facility,
+            receipt.completed,
+            receipt.cancelled,
+            func.count(detail.receipt_detail_id),
+        )
+        .outerjoin(detail, detail.receipt == receipt.inventory_receipt_id)
+        .where(receipt.purchase_order == order_id)
+        .group_by(
+            receipt.inventory_receipt_id,
+            receipt.warehouse,
+            receipt.facility,
+            receipt.completed,
+            receipt.cancelled,
+        )
+        .order_by(receipt.inventory_receipt_id)
+    )
+    return [
+        {
+            'inventory_receipt_id': receipt_id,
+            'warehouse': warehouse,
+            'facility': facility,
+            'line_count': line_count,
+            'status': derive_status(completed=completed, cancelled=cancelled),
+        }
+        for receipt_id, warehouse, facility, completed, cancelled, line_count in rows.all()
+    ]
 
 
 async def _summaries(db: AsyncSession, orders: Sequence[PurchaseOrder]) -> None:
@@ -972,10 +997,11 @@ async def _summaries(db: AsyncSession, orders: Sequence[PurchaseOrder]) -> None:
 
 async def attach(db: AsyncSession, order: PurchaseOrder) -> PurchaseOrder:
     """Summary fields, lines with amounts, request links and receiving progress, and the
-    step's `warnings`, `skipped` and `receipts` (empty unless the step set them)."""
+    order's receipts, and the step's `warnings` and `skipped` (empty unless the step set them)."""
     await _summaries(db, [order])
-    for key in ('warnings', 'skipped', 'receipts'):
+    for key in ('warnings', 'skipped'):
         order.__dict__.setdefault(key, [])
+    order.__dict__['receipts'] = await order_receipts(db, order.purchase_order_id)
     lines = await _lines(db, order.purchase_order_id)
     request_of = dict(
         (
