@@ -149,12 +149,18 @@ async def test_confirm_refusals(client, db, seeded):
 
 async def test_a_zero_price_confirms_with_a_warning(client, db, seeded):
     setup, vendor, _ = await _setup(db)
-    order, _ = await seed.purchase_order(
+    order, (line,) = await seed.purchase_order(
         db, lines=[(setup.stockable, '1', 1)], completed=False, supplier=vendor, price='0'
     )
     response = await client.post(f'{URL}/{order}/confirm')
     assert response.status_code == 200
-    assert response.json()['warnings'] == ['INV is priced at 0']
+    assert response.json()['warnings'] == [
+        {
+            'code': 'purchase_order.zero_price',
+            'detail': 'INV is priced at 0',
+            'params': {'purchase_order_detail_id': line, 'product_code': 'INV'},
+        }
+    ]
 
 
 async def test_a_confirmed_po_is_read_only(client, db, seeded):
