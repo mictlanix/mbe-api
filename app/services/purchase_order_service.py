@@ -568,12 +568,66 @@ class _Row:
 
 
 async def to_purchase_groups(
-    db: AsyncSession, *, facility: int | None = None
-) -> list[dict[str, Any]]:
-    query, facility_column = _pending_query()
+    db: AsyncSession,
+    *,
+    facility: int | None = None,
+    supplier: int | None = None,
+    no_supplier: bool = False,
+    q: str | None = None,
+    skip: int = 0,
+    limit: int = 20,
+) -> tuple[list[dict[str, Any]], int]:
+    """A page of `(supplier, facility)` groups of the matching pending lines, and their total.
+
+    Filters and paging run in SQL: the groups are counted and paged by supplier name (no supplier
+    last), facility and key, then one query loads the page's lines.
+    """
+    clauses: list[ColumnElement[bool]] = []
+    if supplier is not None:
+        clauses.append(Product.supplier == supplier)
+    if no_supplier:
+        clauses.append(Product.supplier.is_(None))
+    if q:
+        term = f'%{q}%'
+        clauses.append(or_(Product.code.ilike(term), Product.name.ilike(term)))
+    query, facility_column = _pending_query(*clauses)
     if facility is not None:
         query = query.where(facility_column == facility)
-    return group_lines([_Row(row) for row in (await db.execute(query)).mappings().all()])
+
+    lines = query.order_by(None).subquery()
+    keys = select(lines.c.supplier, lines.c.supplier_name, lines.c.facility).group_by(
+        lines.c.supplier, lines.c.supplier_name, lines.c.facility
+    )
+    total: int = (await db.execute(select(func.count()).select_from(keys.subquery()))).scalar_one()
+    page = (
+        await db.execute(
+            keys.order_by(
+                lines.c.supplier.is_(None),
+                lines.c.supplier_name,
+                lines.c.facility,
+                lines.c.supplier,
+            )
+            .offset(skip)
+            .limit(limit)
+        )
+    ).all()
+    if not page:
+        return [], total
+
+    in_page = or_(
+        *(
+            and_(
+                Product.supplier.is_(None)
+                if key.supplier is None
+                else Product.supplier == key.supplier,
+                facility_column == key.facility,
+            )
+            for key in page
+        )
+    )
+    rows = (await db.execute(query.where(in_page))).mappings().all()
+    groups = {(g['supplier'], g['facility']): g for g in group_lines([_Row(row) for row in rows])}
+    return [groups[(key.supplier, key.facility)] for key in page], total
 
 
 def _skip_reason(state: RequestStatus, live: Any) -> dict[str, Any]:

@@ -1,6 +1,7 @@
 from datetime import date
 
 from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi.exceptions import RequestValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import rendering
@@ -22,7 +23,7 @@ from app.schemas.purchases import (
     PurchaseOrderSummary,
     PurchaseOrderUpdate,
     ToPurchaseCreate,
-    ToPurchaseResponse,
+    ToPurchaseGroup,
 )
 from app.schemas.sales_quote import QuoteEmailResponse
 from app.schemas.supplier_payments import PurchaseOrderBalance
@@ -91,15 +92,44 @@ async def create_purchase_order(
     return await _response(db, await service.create(db, data, current=current))
 
 
-@router.get('/to-purchase', response_model=ToPurchaseResponse)
+@router.get('/to-purchase', response_model=ListResponse[ToPurchaseGroup])
 async def to_purchase_by_supplier(
     facility: int | None = Query(None),
+    supplier: int | None = Query(None),
+    no_supplier: bool = Query(False),
+    q: str | None = Query(None),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(20, ge=1, le=100),
     _: CurrentUser = Depends(_READ),
     db: AsyncSession = Depends(get_db),
-) -> ToPurchaseResponse:
-    """Pending marked lines of approved requests, per supplier and facility (FR-024)."""
-    groups = await service.to_purchase_groups(db, facility=facility)
-    return ToPurchaseResponse.model_validate({'groups': groups}, from_attributes=True)
+) -> ListResponse[ToPurchaseGroup]:
+    """Pending marked lines of approved requests, per supplier and facility (FR-024).
+
+    `q` matches product code and name; a group keeps only its matching lines.
+    """
+    if supplier is not None and no_supplier:
+        raise RequestValidationError(
+            [
+                {
+                    'type': 'to_purchase_supplier',
+                    'loc': ('query', 'no_supplier'),
+                    'msg': 'Send supplier or no_supplier, not both',
+                }
+            ]
+        )
+    groups, total = await service.to_purchase_groups(
+        db,
+        facility=facility,
+        supplier=supplier,
+        no_supplier=no_supplier,
+        q=q,
+        skip=skip,
+        limit=limit,
+    )
+    return ListResponse(
+        items=[ToPurchaseGroup.model_validate(g, from_attributes=True) for g in groups],
+        total=total,
+    )
 
 
 @router.post(

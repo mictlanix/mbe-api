@@ -202,7 +202,7 @@ def _service(order: SimpleNamespace | None = None, *, found: bool = True):
             'confirm': order,
             'cancel': order,
             'list_orders': ([order], 1),
-            'to_purchase_groups': [],
+            'to_purchase_groups': ([], 0),
             'document': (PDF, {}),
             'email_order': WHEN,
         }.items():
@@ -528,21 +528,21 @@ async def test_list_with_an_unknown_status_is_422() -> None:
 async def test_to_purchase_returns_the_groups_and_is_not_treated_as_an_id() -> None:
     _auth()
     with _service() as service:
-        service['to_purchase_groups'].return_value = [_group(), _group(supplier=None)]
+        service['to_purchase_groups'].return_value = ([_group(), _group(supplier=None)], 7)
         async with _client() as client:
             response = await client.get(f'{BASE}/to-purchase', params={'facility': 2})
 
     assert response.status_code == status.HTTP_200_OK, response.text
     body = response.json()
-    assert set(body) == {'groups'}
-    assert [group['supplier'] for group in body['groups']] == [5, None]
-    group = body['groups'][0]
+    assert (set(body), body['total']) == ({'items', 'total'}, 7)
+    assert [group['supplier'] for group in body['items']] == [5, None]
+    group = body['items'][0]
     assert (group['supplier_name'], group['facility'], group['line_count']) == ('Acme', 1, 1)
     assert group['estimated_total'] == '20.00'
     assert group['lines'][0]['purchase_request_detail_id'] == 11
     assert group['lines'][0]['product_code'] == 'W-1'
     assert group['lines'][0]['cost'] == '10.00'
-    assert service['to_purchase_groups'].await_args.kwargs == {'facility': 2}
+    assert service['to_purchase_groups'].await_args.kwargs['facility'] == 2
     service['get_order'].assert_not_awaited()
 
 
@@ -554,8 +554,40 @@ async def test_to_purchase_without_a_facility_asks_for_all() -> None:
             response = await client.get(f'{BASE}/to-purchase')
 
     assert response.status_code == status.HTTP_200_OK, response.text
-    assert response.json() == {'groups': []}
-    assert service['to_purchase_groups'].await_args.kwargs == {'facility': None}
+    assert response.json() == {'items': [], 'total': 0}
+    assert service['to_purchase_groups'].await_args.kwargs == {
+        'facility': None,
+        'supplier': None,
+        'no_supplier': False,
+        'q': None,
+        'skip': 0,
+        'limit': 20,
+    }
+
+
+@pytest.mark.asyncio
+async def test_to_purchase_passes_its_filters_and_page() -> None:
+    _auth()
+    params = {'facility': 2, 'supplier': 5, 'q': 'tub', 'skip': 20, 'limit': 10}
+    with _service() as service:
+        async with _client() as client:
+            response = await client.get(f'{BASE}/to-purchase', params=params)
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert service['to_purchase_groups'].await_args.kwargs == {**params, 'no_supplier': False}
+
+
+@pytest.mark.asyncio
+async def test_to_purchase_refuses_a_supplier_with_no_supplier() -> None:
+    _auth()
+    with _service() as service:
+        async with _client() as client:
+            response = await client.get(
+                f'{BASE}/to-purchase', params={'supplier': 5, 'no_supplier': 'true'}
+            )
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, response.text
+    service['to_purchase_groups'].assert_not_awaited()
 
 
 @pytest.mark.asyncio
