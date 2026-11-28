@@ -1,0 +1,61 @@
+{#- Purchase quotation request (solicitud de cotización) of a draft PO, issue #356, after legacy
+Purchases.Export. Laid out like purchase_order.html, without prices: the supplier is asked for them.
+Context: print_contexts.purchase_quotation_context. -#}
+{% extends "_print_layout.html" %}
+{% block main %}
+<div>
+	<div style="float: left; width: 49.5%;">
+		<h2 class="uppercase">Proveedor</h2>
+		<p><span class="mylabel">Nombre</span></p>
+		<p>{{ supplier }}<br>{{ supplier_code }}</p>
+		{% if supplier_address %}
+		<p><span class="mylabel">Dirección</span></p>
+		<p>{% for line in supplier_address %}{{ line }}{% if not loop.last %}<br>{% endif %}{% endfor %}</p>
+		{% endif %}
+		{% if comment %}
+		<p><span class="mylabel">Comentario</span></p>
+		<p>{{ comment }}</p>
+		{% endif %}
+	</div>
+	<div style="float: right; width: 49.5%; text-align: right;">
+		<h2 class="text-right uppercase">Solicitud de cotización {{ order_id }}</h2>
+		<p><span class="mylabel">Fecha</span></p>
+		<p>{{ date }}</p>
+		{% if estimated_receipt_date %}
+		<p><span class="mylabel">Fecha estimada de entrega</span></p>
+		<p>{{ estimated_receipt_date }}</p>
+		{% endif %}
+	</div>
+	<div style="clear: both;"></div>
+</div>
+
+<div style="margin-top: 5mm; min-height: 2.2mm; border-top: #333 solid 1px; border-bottom: #333 solid 3px;"></div>
+
+<table style="border-spacing: 0 4px; border-collapse: separate;">
+	<thead>
+		<tr>
+			<th class="text-center" style="width: 20%;">Código</th>
+			<th class="text-center" style="width: 50%;">Descripción</th>
+			<th class="text-center" style="width: 15%;">Almacén</th>
+			<th class="text-center" style="width: 15%;">Cantidad</th>
+		</tr>
+	</thead>
+	<tbody>
+		{% for line in lines %}
+		<tr class="alt">
+			<td class="text-center">{{ line.code }}</td>
+			<td class="text-center">{{ line.name }}</td>
+			<td class="text-center">{{ line.warehouse }}</td>
+			<td class="nowrap text-right">{{ line.quantity }}</td>
+		</tr>
+		{% endfor %}
+	</tbody>
+</table>
+
+<div style="min-height: 2.2mm; border-top: #333 solid 3px; border-bottom: #333 solid 1px;"></div>
+
+<div style="margin-top: 15mm; text-align: center;">
+	<p><span class="mylabel">Elaborada por</span></p>
+	<p>{{ creator }}</p>
+</div>
+{% endblock %}

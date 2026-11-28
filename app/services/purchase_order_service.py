@@ -1181,6 +1181,87 @@ async def email_order(
     return sent_at
 
 
+async def quotation(db: AsyncSession, order: PurchaseOrder) -> tuple[bytes, dict]:
+    """A draft PO's solicitud de cotización PDF, and the print context it was rendered from (#356).
+
+    It is printed from the lines and supplier, so a draft without either is refused with the codes
+    confirming would refuse it with.
+    """
+    if order_status(order.completed, order.cancelled) is not DocumentStatus.DRAFT:
+        raise DomainError(
+            ErrorCode.PURCHASE_ORDER_NOT_DRAFT,
+            'Only a draft purchase order has a quotation request',
+            {'purchase_order_id': order.purchase_order_id},
+        )
+    await attach(db, order)
+    if order.supplier is None:
+        raise DomainError(
+            ErrorCode.PURCHASE_ORDER_NO_SUPPLIER, 'The purchase order has no supplier'
+        )
+    if not order.lines:
+        raise DomainError(ErrorCode.PURCHASE_ORDER_NO_LINES, 'The purchase order has no lines')
+    template, context = await print_contexts.purchase_quotation_context(db, order)
+    return await rendering.render_pdf(template, context), context
+
+
+def quotation_email_message(
+    *, order_id: int, company: str, sender: str, to: Sequence[str], note: str | None, pdf: bytes
+) -> mail.Message:
+    """The order email's shape, for a quotation request."""
+    body = f'Le enviamos la solicitud de cotización {order_id}.\n'
+    if note:
+        body += f'{note}\n'
+    body += f'Atte: {sender}.'
+    return mail.Message(
+        to=list(to),
+        subject=f'{company} Solicitud de cotización {order_id}',
+        body=body,
+        attachments=[
+            mail.Attachment(f'solicitud-cotizacion-{order_id:08d}.pdf', 'application/pdf', pdf)
+        ],
+    )
+
+
+async def email_quotation(
+    db: AsyncSession,
+    order: PurchaseOrder,
+    to: Sequence[str],
+    note: str | None,
+    *,
+    mailer: mail.Mailer,
+    current: CurrentUser,
+) -> datetime:
+    """Send a draft PO's quotation request and record the send, as `email_order` does (#356)."""
+    pdf, context = await quotation(db, order)
+    sender = await db.get(Employee, current.employee_id)
+    message = quotation_email_message(
+        order_id=order.purchase_order_id,
+        company=context['header']['name'],
+        sender=f'{sender.first_name} {sender.last_name}'.strip(),
+        to=to,
+        note=note,
+        pdf=pdf,
+    )
+    try:
+        await mailer.send(message)
+    except mail.MailError as exc:
+        raise DomainError(
+            ErrorCode.EMAIL_SEND_FAILED, f'The email could not be sent: {exc}'
+        ) from exc
+
+    sent_at = local_now()
+    incidences.record(
+        db,
+        source=SourceType.PURCHASE_ORDER,
+        instance_id=order.purchase_order_id,
+        updater=current.employee_id,
+        reason='Purchase order quotation request emailed',
+        context=_recipients_context(to),
+    )
+    await db.commit()
+    return sent_at
+
+
 # ── Lists (FR-030, R11) ───────────────────────────────────────────────────────
 
 

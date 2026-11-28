@@ -560,14 +560,10 @@ async def sales_quote_context(db: AsyncSession, quote: SalesQuote) -> tuple[str,
     return 'sales_quote.html', context
 
 
-async def purchase_order_context(db: AsyncSession, order: PurchaseOrder) -> tuple[str, dict]:
-    """The letter-size orden de compra (spec 031, FR-040, research R9).
-
-    `order` must already have been through `purchase_order_service.attach`, whose line amounts and
-    totals the document prints. A PO has no facility, so the header is the facility of the
-    warehouse of its lowest-id line. Prices are before tax, and tax is always added.
-    """
-    money = formatting.money
+async def _purchase_order_base(db: AsyncSession, order: PurchaseOrder, title: str) -> dict:
+    """What both purchase-order documents print: the header, the supplier and the lines without
+    prices. A PO has no facility, so the header is the facility of the warehouse of its lowest-id
+    line."""
     lines = order.lines
     facility = (
         await db.execute(
@@ -575,7 +571,7 @@ async def purchase_order_context(db: AsyncSession, order: PurchaseOrder) -> tupl
         )
     ).scalar_one()
     header = await header_context(
-        db, facility, f'Orden de compra - {formatting.pad8(order.purchase_order_id)}', letter=True
+        db, facility, f'{title} - {formatting.pad8(order.purchase_order_id)}', letter=True
     )
     supplier = await db.get(Supplier, order.supplier)
     address = (
@@ -593,7 +589,7 @@ async def purchase_order_context(db: AsyncSession, order: PurchaseOrder) -> tupl
     )
 
     comment = (order.comment or '').strip()
-    context = {
+    return {
         'header': header,
         'order_id': formatting.pad8(order.purchase_order_id),
         'date': formatting.date_short(order.creation_time),
@@ -613,17 +609,39 @@ async def purchase_order_context(db: AsyncSession, order: PurchaseOrder) -> tupl
                 'name': line.product_name,
                 'warehouse': warehouses[line.warehouse].code,
                 'quantity': formatting.qty(line.quantity),
-                'price': money(line.price),
-                'amount': money(line.amount),
             }
             for line in lines
         ],
-        'subtotal': money(order.subtotal),
-        'taxes': money(order.tax),
-        'total': money(order.total),
-        'amount_in_words': words.amount_in_words(order.total, CurrencyCode.MXN),
     }
+
+
+async def purchase_order_context(db: AsyncSession, order: PurchaseOrder) -> tuple[str, dict]:
+    """The letter-size orden de compra (spec 031, FR-040, research R9).
+
+    `order` must already have been through `purchase_order_service.attach`, whose line amounts and
+    totals the document prints. Prices are before tax, and tax is always added.
+    """
+    money = formatting.money
+    context = await _purchase_order_base(db, order, 'Orden de compra')
+    for row, line in zip(context['lines'], order.lines, strict=True):
+        row.update(price=money(line.price), amount=money(line.amount))
+    context.update(
+        subtotal=money(order.subtotal),
+        taxes=money(order.tax),
+        total=money(order.total),
+        amount_in_words=words.amount_in_words(order.total, CurrencyCode.MXN),
+    )
     return 'purchase_order.html', context
+
+
+async def purchase_quotation_context(db: AsyncSession, order: PurchaseOrder) -> tuple[str, dict]:
+    """The letter-size solicitud de cotización of a draft PO (issue #356), after legacy
+    `Purchases.Export`: the supplier is asked for prices, so none are printed.
+
+    `order` must already have been through `purchase_order_service.attach`, which loads its lines.
+    """
+    context = await _purchase_order_base(db, order, 'Solicitud de cotización')
+    return 'purchase_quotation.html', context
 
 
 async def expense_voucher_context(db: AsyncSession, voucher: ExpenseVoucher) -> tuple[str, dict]:

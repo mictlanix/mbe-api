@@ -205,6 +205,8 @@ def _service(order: SimpleNamespace | None = None, *, found: bool = True):
             'to_purchase_groups': ([], 0),
             'document': (PDF, {}),
             'email_order': WHEN,
+            'quotation': (PDF, {}),
+            'email_quotation': WHEN,
         }.items():
             mocks[name] = stack.enter_context(
                 patch(f'{SERVICE}.{name}', AsyncMock(return_value=value))
@@ -239,6 +241,9 @@ ROUTES = [
     ('post', '/1/cancel', AccessRight.DELETE),
     ('get', '/1/document', AccessRight.READ),
     ('post', '/1/email', AccessRight.UPDATE),
+    # The same rights as /document and /email (#356).
+    ('get', '/1/quotation', AccessRight.READ),
+    ('post', '/1/quotation/email', AccessRight.UPDATE),
     # Supplier payments' right (21), not the PO's (spec 032, FR-019).
     ('get', '/1/payments', AccessRight.READ),
 ]
@@ -250,6 +255,7 @@ BODIES = {
     ('put', '/1/lines/1'): {'quantity': '1'},
     ('post', '/1/request-lines'): {'purchase_request': 2},
     ('post', '/1/email'): {'to': ['a@x.mx']},
+    ('post', '/1/quotation/email'): {'to': ['a@x.mx']},
 }
 ALL_RIGHTS = 0b1111
 
@@ -271,7 +277,7 @@ def test_the_table_covers_every_route_of_the_router() -> None:
         for method, path, _ in ROUTES
         for names in [iter(['order_id', 'line_id'])]
     }
-    assert len(ROUTES) == 16
+    assert len(ROUTES) == 18
     assert served == declared
 
 
@@ -656,9 +662,11 @@ async def test_unknown_order_is_404_on_every_id_route() -> None:
                 await client.post(f'{BASE}/9/cancel'),
                 await client.get(f'{BASE}/9/document'),
                 await client.post(f'{BASE}/9/email', json={'to': ['a@x.mx']}),
+                await client.get(f'{BASE}/9/quotation'),
+                await client.post(f'{BASE}/9/quotation/email', json={'to': ['a@x.mx']}),
             ]
 
-    assert [r.status_code for r in responses] == [status.HTTP_404_NOT_FOUND] * 10
+    assert [r.status_code for r in responses] == [status.HTTP_404_NOT_FOUND] * 12
     assert {r.json()['detail'] for r in responses} == {'Purchase order not found'}
     for name in (
         'update',
@@ -670,6 +678,8 @@ async def test_unknown_order_is_404_on_every_id_route() -> None:
         'cancel',
         'document',
         'email_order',
+        'quotation',
+        'email_quotation',
         'attach',
     ):
         service[name].assert_not_awaited()
@@ -849,6 +859,109 @@ async def test_email_service_refusals_pass_through(code: int) -> None:
 
     assert response.status_code == code
     assert response.json()['detail'] == 'refused'
+
+
+# ── Quotation (#356) ──────────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_the_quotation_is_the_pdf_inline() -> None:
+    _auth()
+    with _service(_order(purchase_order_id=7)) as service:
+        async with _client() as client:
+            response = await client.get(f'{BASE}/7/quotation')
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert response.headers['content-type'] == 'application/pdf'
+    assert response.headers['content-disposition'] == (
+        'inline; filename="solicitud-cotizacion-00000007.pdf"'
+    )
+    assert response.content == PDF
+    assert service['quotation'].await_args.args[1].purchase_order_id == 7
+    service['document'].assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_quotation_of_a_confirmed_order_passes_the_service_409_through() -> None:
+    _auth()
+    with _service() as service:
+        service['quotation'].side_effect = HTTPException(status_code=409, detail='Not a draft')
+        async with _client() as client:
+            response = await client.get(f'{BASE}/1/quotation')
+
+    assert response.status_code == status.HTTP_409_CONFLICT
+    assert response.json()['detail'] == 'Not a draft'
+
+
+@pytest.mark.asyncio
+async def test_quotation_email_sends_and_answers_the_recipients_and_time() -> None:
+    _auth()
+    mailer = object()
+    app.dependency_overrides[mail.get_mailer] = lambda: mailer
+    with _service() as service:
+        async with _client() as client:
+            response = await client.post(
+                f'{BASE}/1/quotation/email',
+                json={'to': ['a@x.mx', ' B@y.mx '], 'message': 'Precios, por favor'},
+            )
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    body = response.json()
+    assert body['recipients'] == ['a@x.mx', 'B@y.mx']
+    assert body['sent_at']
+    args = service['email_quotation'].await_args
+    assert args.args[1].purchase_order_id == 1
+    assert args.args[2:] == (['a@x.mx', 'B@y.mx'], 'Precios, por favor')
+    assert args.kwargs['mailer'] is mailer
+    assert args.kwargs['current'].employee_id == 7
+    service['email_order'].assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_quotation_email_without_mail_settings_is_503_and_sends_nothing() -> None:
+    _auth()
+    app.dependency_overrides[mail.get_mailer] = lambda: None
+    with _service() as service:
+        async with _client() as client:
+            response = await client.post(f'{BASE}/1/quotation/email', json={'to': ['a@x.mx']})
+
+    assert response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+    service['email_quotation'].assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'body',
+    [
+        {'to': []},
+        {'to': ['not-an-address']},
+        {'to': ['a@x.mx'], 'message': 'x' * 1001},
+        {'to': [f'u{n}@x.mx' for n in range(11)]},
+        {},
+    ],
+    ids=['no recipients', 'bad address', 'long message', 'eleven recipients', 'no body fields'],
+)
+async def test_quotation_email_with_a_bad_body_is_422(body: dict) -> None:
+    _auth()
+    with _service() as service:
+        async with _client() as client:
+            response = await client.post(f'{BASE}/1/quotation/email', json=body)
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    service['email_quotation'].assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_quotation_email_accepts_ten_recipients() -> None:
+    _auth()
+    with _service() as service:
+        async with _client() as client:
+            response = await client.post(
+                f'{BASE}/1/quotation/email', json={'to': [f'u{n}@x.mx' for n in range(10)]}
+            )
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert len(service['email_quotation'].await_args.args[2]) == 10
 
 
 # ── Writes ────────────────────────────────────────────────────────────────────
