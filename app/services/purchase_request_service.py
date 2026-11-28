@@ -25,6 +25,7 @@ from app.core.error_codes import ErrorCode
 from app.core.errors import DomainError, not_found
 from app.enums import SourceType
 from app.models.core import Warehouse
+from app.models.incidence import Incidence
 from app.models.product import Product
 from app.models.purchases import (
     PurchaseOrder,
@@ -44,6 +45,9 @@ from app.schemas.sales_order import derive_status
 from app.services import incidences, warehouse_service
 from app.services import inventory_documents as inv
 from app.services.delivery_itinerary_service import _pos_warehouse
+
+#: The `content` of a rejection's incidence, which tells it from other source-4 entries (#352).
+REJECTION_CONTEXT = 'Purchase request rejected'
 
 # ── States (R1) ───────────────────────────────────────────────────────────────
 
@@ -610,7 +614,7 @@ async def reject(
             instance_id=request_id,
             updater=current.employee_id,
             reason=data.reason,
-            context='Purchase request rejected',
+            context=REJECTION_CONTEXT,
         )
         request.completed = False
         request.approved = False
@@ -724,6 +728,37 @@ async def _summaries(db: AsyncSession, requests: Sequence[PurchaseRequest]) -> N
         request.__dict__['status'] = _status_of(request)
         request.__dict__['facility'] = facilities.get(request.warehouse)
         request.__dict__['line_count'] = counts.get(request.purchase_request_id, 0)
+    await attach_last_rejections(db, requests)
+
+
+async def attach_last_rejections(db: AsyncSession, requests: Sequence[PurchaseRequest]) -> None:
+    """Each request's latest rejection, for a page of requests in one query (#352).
+
+    An approval supersedes it: rejecting and resubmitting both clear `approved`, so a set flag
+    means the last decision was an approval, and the request, approved or cancelled since, shows
+    none. A draft or resubmitted request keeps showing the reason it was sent back for.
+    """
+    ids = [r.purchase_request_id for r in requests if not r.approved]
+    latest: dict[int, Incidence] = {}
+    if ids:
+        rows = await db.execute(
+            select(Incidence)
+            .where(
+                Incidence.source == int(SourceType.PURCHASE_REQUEST),
+                Incidence.content == REJECTION_CONTEXT,
+                Incidence.instance_id.in_(ids),
+            )
+            .order_by(Incidence.modification_time, Incidence.incidence_id)
+        )
+        for entry in rows.scalars().all():
+            latest[entry.instance_id] = entry
+    for request in requests:
+        entry = None if request.approved else latest.get(request.purchase_request_id)
+        request.__dict__.update(
+            rejection_reason=entry.comment if entry else None,
+            rejected_by=entry.updater if entry else None,
+            rejection_time=entry.modification_time if entry else None,
+        )
 
 
 async def attach(db: AsyncSession, request: PurchaseRequest) -> PurchaseRequest:

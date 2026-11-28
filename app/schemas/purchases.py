@@ -114,6 +114,11 @@ class PurchaseRequestSummary(BaseModel):
     approver: int | None
     approval_time: LocalDateTime | None
     line_count: int
+    #: The latest rejection's reason, rejecting employee and time; null when never rejected or
+    #: approved since. A resubmitted request keeps them so the approver sees what changed (#352).
+    rejection_reason: str | None = None
+    rejected_by: int | None = None
+    rejection_time: LocalDateTime | None = None
 
 
 class PurchaseRequestLine(BaseModel):
@@ -233,6 +238,8 @@ class GeneratedReceipt(BaseModel):
     warehouse: int
     facility: int
     line_count: int
+    #: Derived as on `InventoryReceiptSummary` (#355).
+    status: DocumentStatus
 
 
 class PurchaseOrderSummary(BaseModel):
@@ -258,6 +265,7 @@ class PurchaseOrderResponse(PurchaseOrderSummary):
     lines: list[PurchaseOrderLine] = []
     warnings: list[str] = []
     skipped: list[SkippedLine] = []
+    #: Every receipt of the order, complementary and cancelled ones included, oldest first (#355).
     receipts: list[GeneratedReceipt] = []
 
 

@@ -780,6 +780,7 @@ async def list_documents(
     current: CurrentUser,
     status: str | None = None,
     warehouse: int | None = None,
+    purchase_order: int | None = None,
     skip: int = 0,
     limit: int = 20,
     status_clause: Callable[[Kind, str], ColumnElement[bool]] = simple_status_clause,
@@ -803,6 +804,9 @@ async def list_documents(
         clauses.append(or_(*(getattr(header, attr) == warehouse for attr in kind.warehouses)))
     if status is not None:
         clauses.append(status_clause(kind, status))
+    if purchase_order is not None:
+        # Receipts only: the one kind linked to a purchase order (#355).
+        clauses.append(header.purchase_order == purchase_order)
 
     total: int = (
         await db.execute(select(func.count()).select_from(header).where(*clauses))
