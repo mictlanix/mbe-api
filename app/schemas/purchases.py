@@ -16,6 +16,7 @@ from app.core.clock import local_today
 from app.core.error_codes import ErrorCode
 from app.schemas import LocalDateTime
 from app.schemas.inventory import Comment
+from app.schemas.problem import WarningPart
 from app.schemas.sales_order import DocumentStatus
 from app.schemas.sales_quote import QuoteEmailRequest
 
@@ -225,7 +226,10 @@ class PurchaseOrderLine(BaseModel):
 
 class SkippedLine(BaseModel):
     purchase_request_detail: int
+    code: ErrorCode
+    #: The English text for logs; the client shows `code` with `params`.
     reason: str
+    params: dict[str, Any]
 
 
 class GeneratedReceipt(BaseModel):
@@ -256,7 +260,7 @@ class PurchaseOrderSummary(BaseModel):
 
 class PurchaseOrderResponse(PurchaseOrderSummary):
     lines: list[PurchaseOrderLine] = []
-    warnings: list[str] = []
+    warnings: list[WarningPart] = []
     skipped: list[SkippedLine] = []
     receipts: list[GeneratedReceipt] = []
 

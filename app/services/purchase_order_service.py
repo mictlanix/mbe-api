@@ -123,9 +123,17 @@ def group_lines(rows: Iterable[Any]) -> list[dict[str, Any]]:
 
 def line_values(
     product: Any, cost: Decimal | None, quantity: Decimal, warehouse: int
-) -> tuple[dict[str, Any], str | None]:
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """A PO line's columns, priced from cost, with the fixed defaults (FR-021, FR-025)."""
-    warning = None if cost is not None else f'{product.code} has no cost; priced at 0'
+    warning = (
+        None
+        if cost is not None
+        else {
+            'code': ErrorCode.PURCHASE_ORDER_PRODUCT_WITHOUT_COST,
+            'detail': f'{product.code} has no cost; priced at 0',
+            'params': {'product_id': product.product_id, 'product_code': product.code},
+        }
+    )
     return {
         'product': product.product_id,
         'product_code': product.code,
@@ -142,10 +150,20 @@ def line_values(
 
 
 def supplier_mismatch_warning(
-    code: str, product_supplier: int | None, order_supplier: int | None
-) -> str | None:
-    if product_supplier is not None and product_supplier != order_supplier:
-        return f'{code} is supplied by another supplier'
+    product: Any, supplier_name: str | None, order_supplier: int | None
+) -> dict[str, Any] | None:
+    if product.supplier is not None and product.supplier != order_supplier:
+        return {
+            'code': ErrorCode.PURCHASE_ORDER_SUPPLIER_MISMATCH,
+            'detail': f'{product.code} is supplied by another supplier',
+            'params': {
+                'product_id': product.product_id,
+                'product_code': product.code,
+                'product_supplier_id': product.supplier,
+                'product_supplier_name': supplier_name,
+                'supplier_id': order_supplier,
+            },
+        }
     return None
 
 
@@ -183,9 +201,20 @@ def confirm_refusal(
     return None
 
 
-def zero_price_warnings(lines: Iterable[Any]) -> list[str]:
+def zero_price_warnings(lines: Iterable[Any]) -> list[dict[str, Any]]:
     """FR-027, FR-035: confirmed, but its receipts will not change cost."""
-    return [f'{line.product_code} is priced at 0' for line in lines if line.price == 0]
+    return [
+        {
+            'code': ErrorCode.PURCHASE_ORDER_ZERO_PRICE,
+            'detail': f'{line.product_code} is priced at 0',
+            'params': {
+                'purchase_order_detail_id': line.purchase_order_detail_id,
+                'product_code': line.product_code,
+            },
+        }
+        for line in lines
+        if line.price == 0
+    ]
 
 
 def receipts_to_generate(
@@ -547,12 +576,25 @@ async def to_purchase_groups(
     return group_lines([_Row(row) for row in (await db.execute(query)).mappings().all()])
 
 
-def _skip_reason(state: RequestStatus, live: Any) -> str:
+def _skip_reason(state: RequestStatus, live: Any) -> dict[str, Any]:
+    """A skipped line's `code`, English `reason` and `params`."""
     if live is not None:
-        return f'Already on purchase order {live[1]}'
+        return {
+            'code': ErrorCode.PURCHASE_ORDER_SKIPPED_ON_LIVE_ORDER,
+            'reason': f'Already on purchase order {live[1]}',
+            'params': {'purchase_order_id': live[1]},
+        }
     if state is not RequestStatus.APPROVED:
-        return 'The request is not approved'
-    return 'Not marked to purchase'
+        return {
+            'code': ErrorCode.PURCHASE_ORDER_SKIPPED_REQUEST_NOT_APPROVED,
+            'reason': 'The request is not approved',
+            'params': {},
+        }
+    return {
+        'code': ErrorCode.PURCHASE_ORDER_SKIPPED_NOT_MARKED,
+        'reason': 'Not marked to purchase',
+        'params': {},
+    }
 
 
 async def _still_pending(
@@ -573,7 +615,7 @@ async def _still_pending(
             skipped.append(
                 {
                     'purchase_request_detail': line.purchase_request_detail_id,
-                    'reason': _skip_reason(state, found),
+                    **_skip_reason(state, found),
                 }
             )
     return pending, skipped
@@ -584,7 +626,7 @@ async def _add_pending_lines(
     order: PurchaseOrder,
     lines: Sequence[PurchaseRequestDetail],
     header_warehouses: dict[int, int],
-) -> list[str]:
+) -> list[dict[str, Any]]:
     """Put the re-checked pending request lines on `order`; returns the warnings."""
     products = {
         product.product_id: product
@@ -597,7 +639,20 @@ async def _add_pending_lines(
         .all()
     }
     cost_of = await costs(db, products)
-    warnings: list[str] = []
+    supplier_names = dict(
+        (
+            await db.execute(
+                select(Supplier.supplier_id, Supplier.name).where(
+                    Supplier.supplier_id.in_(
+                        {product.supplier for product in products.values()} - {None, order.supplier}
+                    )
+                )
+            )
+        )
+        .tuples()
+        .all()
+    )
+    warnings: list[dict[str, Any]] = []
     for line in lines:
         product = products[line.product]
         warehouse = line.warehouse or header_warehouses[line.purchase_request]
@@ -613,7 +668,9 @@ async def _add_pending_lines(
         )
         for message in (
             warning,
-            supplier_mismatch_warning(product.code, product.supplier, order.supplier),
+            supplier_mismatch_warning(
+                product, supplier_names.get(product.supplier), order.supplier
+            ),
         ):
             if message is not None:
                 warnings.append(message)

@@ -105,7 +105,13 @@ async def test_a_product_without_cost_defaults_to_zero_with_a_warning(client, db
     order = await _order(client, a)
     response = await client.post(f'{URL}/{order}/lines', json={'product': pn, 'quantity': '1'})
     assert Decimal(response.json()['lines'][0]['price']) == 0
-    assert response.json()['warnings'] == ['PN has no cost; priced at 0']
+    assert response.json()['warnings'] == [
+        {
+            'code': 'purchase_order.product_without_cost',
+            'detail': 'PN has no cost; priced at 0',
+            'params': {'product_id': pn, 'product_code': 'PN'},
+        }
+    ]
 
 
 async def test_line_and_header_refusals(client, db, seeded):
@@ -178,9 +184,26 @@ async def test_adding_a_requests_pending_lines(client, db, seeded):
         (lines[0], request, '4.0000', 1, '10.0000000'),
         (lines[1], request, '2.0000', setup.b.warehouse, '2.5000000'),
     ]
-    assert body['warnings'] == ['PB is supplied by another supplier']
+    assert body['warnings'] == [
+        {
+            'code': 'purchase_order.supplier_mismatch',
+            'detail': 'PB is supplied by another supplier',
+            'params': {
+                'product_id': pb,
+                'product_code': 'PB',
+                'product_supplier_id': b,
+                'product_supplier_name': 'Beta',
+                'supplier_id': a,
+            },
+        }
+    ]
     assert body['skipped'] == [
-        {'purchase_request_detail': lines[2], 'reason': 'Not marked to purchase'}
+        {
+            'purchase_request_detail': lines[2],
+            'code': 'purchase_order.skipped_not_marked',
+            'reason': 'Not marked to purchase',
+            'params': {},
+        }
     ]
 
     # Again: everything is taken or unmarked.
@@ -222,7 +245,12 @@ async def test_a_line_on_one_po_is_skipped_by_the_next(client, db, seeded):
     body = response.json()
     assert [line['purchase_request_detail'] for line in body['lines']] == [lines[1]]
     assert body['skipped'] == [
-        {'purchase_request_detail': lines[0], 'reason': f'Already on purchase order {first}'}
+        {
+            'purchase_request_detail': lines[0],
+            'code': 'purchase_order.skipped_on_live_order',
+            'reason': f'Already on purchase order {first}',
+            'params': {'purchase_order_id': first},
+        }
     ]
 
 

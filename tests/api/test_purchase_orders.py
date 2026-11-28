@@ -18,6 +18,7 @@ from httpx import ASGITransport, AsyncClient
 
 from app.core.clock import local_today
 from app.core.deps import CurrentUser, get_current_user
+from app.core.error_codes import ErrorCode
 from app.db.session import get_db
 from app.enums import AccessRight
 from app.main import app
@@ -342,7 +343,13 @@ async def test_get_returns_the_order_with_its_lines_and_warnings() -> None:
                 quantity_pending=Decimal('1.0000'),
             )
         ],
-        warnings=['Product W-1 has no supplier'],
+        warnings=[
+            {
+                'code': ErrorCode.PURCHASE_ORDER_PRODUCT_WITHOUT_COST,
+                'detail': 'W-1 has no cost; priced at 0',
+                'params': {'product_id': 3, 'product_code': 'W-1'},
+            }
+        ],
     )
     with _service(order) as service:
         async with _client() as client:
@@ -361,7 +368,13 @@ async def test_get_returns_the_order_with_its_lines_and_warnings() -> None:
     assert line['tax_rate'] == '0.1600'
     assert (line['purchase_request_detail'], line['purchase_request']) == (11, 2)
     assert (line['quantity_received'], line['quantity_pending']) == ('1.0000', '1.0000')
-    assert body['warnings'] == ['Product W-1 has no supplier']
+    assert body['warnings'] == [
+        {
+            'code': 'purchase_order.product_without_cost',
+            'detail': 'W-1 has no cost; priced at 0',
+            'params': {'product_id': 3, 'product_code': 'W-1'},
+        }
+    ]
     assert (body['skipped'], body['receipts']) == ([], [])
     assert service['get_order'].await_args.args[1] == 1
     service['attach'].assert_awaited_once()
@@ -371,7 +384,14 @@ async def test_get_returns_the_order_with_its_lines_and_warnings() -> None:
 async def test_skipped_lines_and_generated_receipts_come_through() -> None:
     _auth()
     order = _order(
-        skipped=[{'purchase_request_detail': 11, 'reason': 'Already on order 4'}],
+        skipped=[
+            {
+                'purchase_request_detail': 11,
+                'code': ErrorCode.PURCHASE_ORDER_SKIPPED_ON_LIVE_ORDER,
+                'reason': 'Already on purchase order 4',
+                'params': {'purchase_order_id': 4},
+            }
+        ],
         receipts=[{'inventory_receipt_id': 8, 'warehouse': 2, 'facility': 1, 'line_count': 3}],
     )
     with _service(order):
@@ -380,7 +400,12 @@ async def test_skipped_lines_and_generated_receipts_come_through() -> None:
 
     assert response.status_code == status.HTTP_200_OK, response.text
     assert response.json()['skipped'] == [
-        {'purchase_request_detail': 11, 'reason': 'Already on order 4'}
+        {
+            'purchase_request_detail': 11,
+            'code': 'purchase_order.skipped_on_live_order',
+            'reason': 'Already on purchase order 4',
+            'params': {'purchase_order_id': 4},
+        }
     ]
     assert response.json()['receipts'] == [
         {'inventory_receipt_id': 8, 'warehouse': 2, 'facility': 1, 'line_count': 3}
