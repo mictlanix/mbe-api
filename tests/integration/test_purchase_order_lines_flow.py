@@ -267,15 +267,17 @@ async def test_to_purchase_groups_by_supplier_and_facility(client, db, seeded):
             g['line_count'],
             Decimal(g['estimated_total']),
         )
-        for g in body['groups']
+        for g in body['items']
     ]
+    # By supplier name, then facility; no supplier last.
+    assert body['total'] == 4
     assert summary == [
         (1, a, 'Alfa', 1, Decimal('20')),
+        (setup.b.facility, a, 'Alfa', 1, Decimal('50')),
         (1, b, 'Beta', 1, Decimal('7.5')),
         (1, None, None, 1, Decimal('0')),
-        (setup.b.facility, a, 'Alfa', 1, Decimal('50')),
     ]
-    line = body['groups'][0]['lines'][0]
+    line = body['items'][0]['lines'][0]
     assert (
         line['purchase_request_detail_id'],
         line['purchase_request'],
@@ -290,7 +292,8 @@ async def test_to_purchase_groups_by_supplier_and_facility(client, db, seeded):
     filtered = (
         await client.get(f'{URL}/to-purchase', params={'facility': setup.b.facility})
     ).json()
-    assert [g['facility'] for g in filtered['groups']] == [setup.b.facility]
+    assert [g['facility'] for g in filtered['items']] == [setup.b.facility]
+    assert filtered['total'] == 1
 
     response = await client.post(
         f'{URL}/to-purchase', json={'supplier': a, 'facility': setup.b.facility}
@@ -309,7 +312,91 @@ async def test_to_purchase_groups_by_supplier_and_facility(client, db, seeded):
     body = assert_problem(response, 409, 'purchase_order.nothing_pending')
     assert body['params'] == {'supplier_id': a, 'facility_id': setup.b.facility}
     body = (await client.get(f'{URL}/to-purchase')).json()
-    assert len(body['groups']) == 3
+    assert (len(body['items']), body['total']) == (3, 3)
+
+
+async def test_to_purchase_filters_by_supplier_or_no_supplier(client, db, seeded):
+    a, b, pa, pb, pn = await _vendors(db)
+    await seed.purchase_request(
+        db,
+        warehouse=1,
+        lines=[(pa, '2', 1), (pb, '3', 1), (pn, '1', 1)],
+        state='approved',
+        serial=1,
+    )
+
+    body = (await client.get(f'{URL}/to-purchase', params={'supplier': b})).json()
+    assert [(g['supplier'], g['line_count']) for g in body['items']] == [(b, 1)]
+    assert body['total'] == 1
+
+    body = (await client.get(f'{URL}/to-purchase', params={'no_supplier': 'true'})).json()
+    assert [(g['supplier'], g['line_count']) for g in body['items']] == [(None, 1)]
+    assert body['items'][0]['lines'][0]['product'] == pn
+    assert body['total'] == 1
+
+    response = await client.get(f'{URL}/to-purchase', params={'supplier': a, 'no_supplier': 'true'})
+    assert response.status_code == 422, response.text
+
+
+async def test_to_purchase_search_keeps_only_matching_lines(client, db, seeded):
+    a, b, pa, pb, _ = await _vendors(db)
+    tube = await seed.product(db, code='TUBO-1', supplier=a)
+    await seed.cost(db, tube, '4')
+    await seed.purchase_request(
+        db,
+        warehouse=1,
+        lines=[(pa, '2', 1), (tube, '3', 1), (pb, '1', 1)],
+        state='approved',
+        serial=1,
+    )
+
+    # By code, case-insensitive: Alfa keeps only the tube; Beta has no match and is dropped.
+    body = (await client.get(f'{URL}/to-purchase', params={'q': 'tubo'})).json()
+    assert body['total'] == 1
+    [group] = body['items']
+    assert (group['supplier'], group['line_count'], Decimal(group['estimated_total'])) == (
+        a,
+        1,
+        Decimal('12'),
+    )
+    assert [line['product'] for line in group['lines']] == [tube]
+
+    # By name ('Producto PB').
+    body = (await client.get(f'{URL}/to-purchase', params={'q': 'producto pb'})).json()
+    assert [(g['supplier'], g['line_count']) for g in body['items']] == [(b, 1)]
+
+    body = (await client.get(f'{URL}/to-purchase', params={'q': 'nada'})).json()
+    assert body == {'items': [], 'total': 0}
+
+
+async def test_to_purchase_pages_over_groups_in_a_stable_order(client, db, seeded):
+    setup = await seed.setup_inventory(db)
+    a, b, pa, pb, pn = await _vendors(db)
+    await seed.purchase_request(
+        db,
+        warehouse=1,
+        lines=[(pn, '1', 1), (pb, '1', 1), (pa, '1', 1)],
+        state='approved',
+        serial=1,
+    )
+    await seed.purchase_request(
+        db,
+        warehouse=setup.b.warehouse,
+        lines=[(pa, '1', setup.b.warehouse)],
+        state='approved',
+        serial=2,
+    )
+    expected = [(a, 1), (a, setup.b.facility), (b, 1), (None, 1)]
+
+    seen = []
+    for skip in (0, 2):
+        body = (await client.get(f'{URL}/to-purchase', params={'skip': skip, 'limit': 2})).json()
+        assert body['total'] == 4
+        seen += [(g['supplier'], g['facility']) for g in body['items']]
+    assert seen == expected
+
+    body = (await client.get(f'{URL}/to-purchase', params={'skip': 4, 'limit': 2})).json()
+    assert body == {'items': [], 'total': 4}
 
 
 async def test_a_to_purchase_that_lost_the_race_creates_no_po(client, db, seeded, monkeypatch):

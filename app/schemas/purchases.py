@@ -284,10 +284,6 @@ class ToPurchaseGroup(BaseModel):
     lines: list[ToPurchaseLine]
 
 
-class ToPurchaseResponse(BaseModel):
-    groups: list[ToPurchaseGroup]
-
-
 class CostChange(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
