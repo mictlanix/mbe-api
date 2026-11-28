@@ -57,7 +57,8 @@ Object 20 is PurchasesOrders.
 - **`PurchaseOrderSummary`:** `purchase_order_id`, `status`, `supplier`, `supplier_name`, `estimated_receipt_date`, `comment`, `creator`, `updater`, `creation_time`, `modification_time`, `line_count`, `subtotal`, `tax`, `total`.
 - **`PurchaseOrderResponse`:** the summary, plus `lines[]`, `warnings`, `skipped[]` and `receipts[]`:
   - each line: `purchase_order_detail_id`, `product`, `product_code`, `product_name`, `warehouse`, `quantity`, `price`, `tax_rate`, `amount`, `purchase_request_detail`, `purchase_request`, `quantity_received`, `quantity_pending`;
-  - `skipped[]`: `{purchase_request_detail, reason}`;
+  - `warnings[]`: `{code, detail, params}` (#353; codes in spec 036's `error-codes.md`);
+  - `skipped[]`: `{purchase_request_detail, code, reason, params}` (#353), `reason` the English text;
   - `receipts[]`: `{inventory_receipt_id, warehouse, facility, line_count}`, on confirm.
 - **`ToPurchaseGroup`:** `supplier` (null = no supplier), `supplier_name`, `facility`, `line_count`, `estimated_total`, and `lines[]`. Each line: `purchase_request_detail_id`, `purchase_request`, `serial`, `product`, `product_code`, `product_name`, `quantity`, `warehouse`, `cost`.
 - **`CostChange`:** `product_cost_change_id`, `product`, `receipt`, `purchase_order_detail`, `previous_cost`, `new_cost`, `quantity_on_hand`, `quantity_received`, `unit_cost`, `reverted_change`, `creation_time`, `creator`.

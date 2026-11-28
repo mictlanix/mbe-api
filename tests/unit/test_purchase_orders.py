@@ -11,6 +11,7 @@ from app.enums import CurrencyCode
 from app.schemas.purchases import RequestStatus
 from app.schemas.sales_order import DocumentStatus
 from app.services.purchase_order_service import (
+    _skip_reason,
     confirm_refusal,
     group_key,
     group_lines,
@@ -122,19 +123,71 @@ def test_a_line_is_priced_from_cost_with_the_fixed_defaults():
 def test_a_product_without_cost_is_priced_at_zero_with_a_warning():
     values, warning = line_values(_product(), None, Decimal('1'), 9)
     assert values['price'] == Decimal(0)
-    assert warning == 'P3 has no cost; priced at 0'
+    assert warning == {
+        'code': ErrorCode.PURCHASE_ORDER_PRODUCT_WITHOUT_COST,
+        'detail': 'P3 has no cost; priced at 0',
+        'params': {'product_id': 3, 'product_code': 'P3'},
+    }
+    assert warning['code'].status == 200
+
+
+@pytest.mark.parametrize('product_supplier, order_supplier', [(5, 5), (None, 5)])
+def test_no_supplier_mismatch(product_supplier, order_supplier):  # noqa: ANN001
+    product = _product(supplier=product_supplier)
+    assert supplier_mismatch_warning(product, None, order_supplier) is None
+
+
+def test_supplier_mismatch_warning():
+    warning = supplier_mismatch_warning(_product(supplier=4), 'Beta', 5)
+    assert warning == {
+        'code': ErrorCode.PURCHASE_ORDER_SUPPLIER_MISMATCH,
+        'detail': 'P3 is supplied by another supplier',
+        'params': {
+            'product_id': 3,
+            'product_code': 'P3',
+            'product_supplier_id': 4,
+            'product_supplier_name': 'Beta',
+            'supplier_id': 5,
+        },
+    }
+    assert warning['code'].status == 200
 
 
 @pytest.mark.parametrize(
-    'product_supplier, order_supplier, expected',
+    'state, live, expected',
     [
-        (5, 5, None),
-        (None, 5, None),
-        (4, 5, 'P3 is supplied by another supplier'),
+        (
+            RequestStatus.APPROVED,
+            (21, 7, False, False),
+            {
+                'code': ErrorCode.PURCHASE_ORDER_SKIPPED_ON_LIVE_ORDER,
+                'reason': 'Already on purchase order 7',
+                'params': {'purchase_order_id': 7},
+            },
+        ),
+        (
+            RequestStatus.CANCELLED,
+            None,
+            {
+                'code': ErrorCode.PURCHASE_ORDER_SKIPPED_REQUEST_NOT_APPROVED,
+                'reason': 'The request is not approved',
+                'params': {},
+            },
+        ),
+        (
+            RequestStatus.APPROVED,
+            None,
+            {
+                'code': ErrorCode.PURCHASE_ORDER_SKIPPED_NOT_MARKED,
+                'reason': 'Not marked to purchase',
+                'params': {},
+            },
+        ),
     ],
 )
-def test_supplier_mismatch_warning(product_supplier, order_supplier, expected):  # noqa: ANN001
-    assert supplier_mismatch_warning('P3', product_supplier, order_supplier) == expected
+def test_skip_reasons_are_coded(state, live, expected):  # noqa: ANN001
+    assert _skip_reason(state, live) == expected
+    assert expected['code'].status == 200
 
 
 def test_split_taken_keeps_the_requested_order():
@@ -222,7 +275,15 @@ def test_confirm_refusal_codes_are_the_catalog_strings():
 
 def test_lines_priced_at_zero_are_warned():
     lines = [_line(1, 1, 1, '1', '0'), _line(2, 2, 1, '1'), _line(3, 3, 1, '1', '0')]
-    assert zero_price_warnings(lines) == ['P1 is priced at 0', 'P3 is priced at 0']
+    assert zero_price_warnings(lines) == [
+        {
+            'code': ErrorCode.PURCHASE_ORDER_ZERO_PRICE,
+            'detail': f'P{n} is priced at 0',
+            'params': {'purchase_order_detail_id': n, 'product_code': f'P{n}'},
+        }
+        for n in (1, 3)
+    ]
+    assert ErrorCode.PURCHASE_ORDER_ZERO_PRICE.status == 200
 
 
 def test_receipts_per_warehouse_with_pending_quantities():
