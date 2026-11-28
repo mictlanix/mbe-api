@@ -301,6 +301,13 @@ class ErrorCode(StrEnum):
     PURCHASE_ORDER_NOTHING_PENDING = 'purchase_order.nothing_pending', 409
     PURCHASE_ORDER_NOTHING_TO_ADD = 'purchase_order.nothing_to_add', 409
     PURCHASE_ORDER_REQUEST_NOT_APPROVED = 'purchase_order.request_not_approved', 409
+    # `warnings[]` and `skipped[]` items of a successful response, never raised: hence their 200.
+    PURCHASE_ORDER_PRODUCT_WITHOUT_COST = 'purchase_order.product_without_cost', 200
+    PURCHASE_ORDER_SKIPPED_NOT_MARKED = 'purchase_order.skipped_not_marked', 200
+    PURCHASE_ORDER_SKIPPED_ON_LIVE_ORDER = 'purchase_order.skipped_on_live_order', 200
+    PURCHASE_ORDER_SKIPPED_REQUEST_NOT_APPROVED = 'purchase_order.skipped_request_not_approved', 200
+    PURCHASE_ORDER_SUPPLIER_MISMATCH = 'purchase_order.supplier_mismatch', 200
+    PURCHASE_ORDER_ZERO_PRICE = 'purchase_order.zero_price', 200
 
     # purchase_request
     PURCHASE_REQUEST_ALREADY_CANCELLED = 'purchase_request.already_cancelled', 409

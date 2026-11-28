@@ -5,7 +5,7 @@ Every code the API serves, with its HTTP status, its `params` and the situation 
 - `params` hold raw values only: `int`, `decimal` (a string with the stored scale, `"18450.00"`), `date` / `datetime` (ISO 8601), `enum:<Name>` (the value the API serializes for that field: IntEnums as ints, StrEnums as strings), and plain `str` only for keys the client already knows (a product code, a SAT key, a field name). A `?` marks a param that can be absent.
 - A code is never renamed or reused. A retired code stays here, marked deprecated.
 - Codes are grouped by domain, alphabetically.
-- A code with status 200 is never an error: it is a `warnings[]` item of a successful response, `{code, detail, params}`, where `detail` is the English text for logs (#322).
+- A code with status 200 is never an error: it is a `warnings[]` item of a successful response, `{code, detail, params}`, where `detail` is the English text for logs (#322). A purchase order's `skipped[]` items are the same, with the English text in `reason` (#353).
 - Exception: `pac.rejected`'s `pac_message` is the PAC's display-only text (spec 039 FR-014).
 
 ## analytics
@@ -386,7 +386,13 @@ Spec 039. The PAC's own text is never a catalog value, with the one exception of
 | `purchase_order.not_draft` | 409 | purchase_order_id: int | The purchase order is confirmed or cancelled, so it has no quotation request. |
 | `purchase_order.nothing_pending` | 409 | supplier_id: int, facility_id: int | No approved request lines are pending for this supplier and facility. |
 | `purchase_order.nothing_to_add` | 409 | purchase_request_id: int | All the request's lines are already on a purchase order. |
+| `purchase_order.product_without_cost` | 200 | product_id: int, product_code: str (a `warnings[]` item) | A line was added for a product that has no cost, so it is priced at 0. |
 | `purchase_order.request_not_approved` | 409 | purchase_request_id: int | The purchase request is not approved, so its lines cannot be ordered. |
+| `purchase_order.skipped_not_marked` | 200 | — (a `skipped[]` item) | A request line was not added: it is no longer marked to purchase. |
+| `purchase_order.skipped_on_live_order` | 200 | purchase_order_id: int (a `skipped[]` item) | A request line was not added: it is already on a live purchase order. |
+| `purchase_order.skipped_request_not_approved` | 200 | — (a `skipped[]` item) | A request line was not added: its request is no longer approved. |
+| `purchase_order.supplier_mismatch` | 200 | product_id: int, product_code: str, product_supplier_id: int, product_supplier_name: str?, supplier_id: int? (a `warnings[]` item) | A line was added for a product whose supplier is not the order's. |
+| `purchase_order.zero_price` | 200 | purchase_order_detail_id: int, product_code: str (a `warnings[]` item) | Confirming a purchase order with a line priced at 0: its receipts will not change the product's cost. |
 
 ## purchase_request
 

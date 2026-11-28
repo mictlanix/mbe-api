@@ -123,9 +123,17 @@ def group_lines(rows: Iterable[Any]) -> list[dict[str, Any]]:
 
 def line_values(
     product: Any, cost: Decimal | None, quantity: Decimal, warehouse: int
-) -> tuple[dict[str, Any], str | None]:
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """A PO line's columns, priced from cost, with the fixed defaults (FR-021, FR-025)."""
-    warning = None if cost is not None else f'{product.code} has no cost; priced at 0'
+    warning = (
+        None
+        if cost is not None
+        else {
+            'code': ErrorCode.PURCHASE_ORDER_PRODUCT_WITHOUT_COST,
+            'detail': f'{product.code} has no cost; priced at 0',
+            'params': {'product_id': product.product_id, 'product_code': product.code},
+        }
+    )
     return {
         'product': product.product_id,
         'product_code': product.code,
@@ -142,10 +150,20 @@ def line_values(
 
 
 def supplier_mismatch_warning(
-    code: str, product_supplier: int | None, order_supplier: int | None
-) -> str | None:
-    if product_supplier is not None and product_supplier != order_supplier:
-        return f'{code} is supplied by another supplier'
+    product: Any, supplier_name: str | None, order_supplier: int | None
+) -> dict[str, Any] | None:
+    if product.supplier is not None and product.supplier != order_supplier:
+        return {
+            'code': ErrorCode.PURCHASE_ORDER_SUPPLIER_MISMATCH,
+            'detail': f'{product.code} is supplied by another supplier',
+            'params': {
+                'product_id': product.product_id,
+                'product_code': product.code,
+                'product_supplier_id': product.supplier,
+                'product_supplier_name': supplier_name,
+                'supplier_id': order_supplier,
+            },
+        }
     return None
 
 
@@ -183,9 +201,20 @@ def confirm_refusal(
     return None
 
 
-def zero_price_warnings(lines: Iterable[Any]) -> list[str]:
+def zero_price_warnings(lines: Iterable[Any]) -> list[dict[str, Any]]:
     """FR-027, FR-035: confirmed, but its receipts will not change cost."""
-    return [f'{line.product_code} is priced at 0' for line in lines if line.price == 0]
+    return [
+        {
+            'code': ErrorCode.PURCHASE_ORDER_ZERO_PRICE,
+            'detail': f'{line.product_code} is priced at 0',
+            'params': {
+                'purchase_order_detail_id': line.purchase_order_detail_id,
+                'product_code': line.product_code,
+            },
+        }
+        for line in lines
+        if line.price == 0
+    ]
 
 
 def receipts_to_generate(
@@ -539,20 +568,87 @@ class _Row:
 
 
 async def to_purchase_groups(
-    db: AsyncSession, *, facility: int | None = None
-) -> list[dict[str, Any]]:
-    query, facility_column = _pending_query()
+    db: AsyncSession,
+    *,
+    facility: int | None = None,
+    supplier: int | None = None,
+    no_supplier: bool = False,
+    q: str | None = None,
+    skip: int = 0,
+    limit: int = 20,
+) -> tuple[list[dict[str, Any]], int]:
+    """A page of `(supplier, facility)` groups of the matching pending lines, and their total.
+
+    Filters and paging run in SQL: the groups are counted and paged by supplier name (no supplier
+    last), facility and key, then one query loads the page's lines.
+    """
+    clauses: list[ColumnElement[bool]] = []
+    if supplier is not None:
+        clauses.append(Product.supplier == supplier)
+    if no_supplier:
+        clauses.append(Product.supplier.is_(None))
+    if q:
+        term = f'%{q}%'
+        clauses.append(or_(Product.code.ilike(term), Product.name.ilike(term)))
+    query, facility_column = _pending_query(*clauses)
     if facility is not None:
         query = query.where(facility_column == facility)
-    return group_lines([_Row(row) for row in (await db.execute(query)).mappings().all()])
+
+    lines = query.order_by(None).subquery()
+    keys = select(lines.c.supplier, lines.c.supplier_name, lines.c.facility).group_by(
+        lines.c.supplier, lines.c.supplier_name, lines.c.facility
+    )
+    total: int = (await db.execute(select(func.count()).select_from(keys.subquery()))).scalar_one()
+    page = (
+        await db.execute(
+            keys.order_by(
+                lines.c.supplier.is_(None),
+                lines.c.supplier_name,
+                lines.c.facility,
+                lines.c.supplier,
+            )
+            .offset(skip)
+            .limit(limit)
+        )
+    ).all()
+    if not page:
+        return [], total
+
+    in_page = or_(
+        *(
+            and_(
+                Product.supplier.is_(None)
+                if key.supplier is None
+                else Product.supplier == key.supplier,
+                facility_column == key.facility,
+            )
+            for key in page
+        )
+    )
+    rows = (await db.execute(query.where(in_page))).mappings().all()
+    groups = {(g['supplier'], g['facility']): g for g in group_lines([_Row(row) for row in rows])}
+    return [groups[(key.supplier, key.facility)] for key in page], total
 
 
-def _skip_reason(state: RequestStatus, live: Any) -> str:
+def _skip_reason(state: RequestStatus, live: Any) -> dict[str, Any]:
+    """A skipped line's `code`, English `reason` and `params`."""
     if live is not None:
-        return f'Already on purchase order {live[1]}'
+        return {
+            'code': ErrorCode.PURCHASE_ORDER_SKIPPED_ON_LIVE_ORDER,
+            'reason': f'Already on purchase order {live[1]}',
+            'params': {'purchase_order_id': live[1]},
+        }
     if state is not RequestStatus.APPROVED:
-        return 'The request is not approved'
-    return 'Not marked to purchase'
+        return {
+            'code': ErrorCode.PURCHASE_ORDER_SKIPPED_REQUEST_NOT_APPROVED,
+            'reason': 'The request is not approved',
+            'params': {},
+        }
+    return {
+        'code': ErrorCode.PURCHASE_ORDER_SKIPPED_NOT_MARKED,
+        'reason': 'Not marked to purchase',
+        'params': {},
+    }
 
 
 async def _still_pending(
@@ -573,7 +669,7 @@ async def _still_pending(
             skipped.append(
                 {
                     'purchase_request_detail': line.purchase_request_detail_id,
-                    'reason': _skip_reason(state, found),
+                    **_skip_reason(state, found),
                 }
             )
     return pending, skipped
@@ -584,7 +680,7 @@ async def _add_pending_lines(
     order: PurchaseOrder,
     lines: Sequence[PurchaseRequestDetail],
     header_warehouses: dict[int, int],
-) -> list[str]:
+) -> list[dict[str, Any]]:
     """Put the re-checked pending request lines on `order`; returns the warnings."""
     products = {
         product.product_id: product
@@ -597,7 +693,20 @@ async def _add_pending_lines(
         .all()
     }
     cost_of = await costs(db, products)
-    warnings: list[str] = []
+    supplier_names = dict(
+        (
+            await db.execute(
+                select(Supplier.supplier_id, Supplier.name).where(
+                    Supplier.supplier_id.in_(
+                        {product.supplier for product in products.values()} - {None, order.supplier}
+                    )
+                )
+            )
+        )
+        .tuples()
+        .all()
+    )
+    warnings: list[dict[str, Any]] = []
     for line in lines:
         product = products[line.product]
         warehouse = line.warehouse or header_warehouses[line.purchase_request]
@@ -613,7 +722,9 @@ async def _add_pending_lines(
         )
         for message in (
             warning,
-            supplier_mismatch_warning(product.code, product.supplier, order.supplier),
+            supplier_mismatch_warning(
+                product, supplier_names.get(product.supplier), order.supplier
+            ),
         ):
             if message is not None:
                 warnings.append(message)
@@ -809,7 +920,6 @@ async def confirm(db: AsyncSession, order_id: int, *, current: CurrentUser) -> P
         )
 
         now = local_now()
-        generated = []
         for warehouse, pending_lines in plan.items():
             receipt = InventoryReceipt(
                 facility=facilities[warehouse],
@@ -837,14 +947,6 @@ async def confirm(db: AsyncSession, order_id: int, *, current: CurrentUser) -> P
                         product_name=product.name,
                     )
                 )
-            generated.append(
-                {
-                    'inventory_receipt_id': receipt.inventory_receipt_id,
-                    'warehouse': warehouse,
-                    'facility': facilities[warehouse],
-                    'line_count': len(pending_lines),
-                }
-            )
 
         warnings = zero_price_warnings(lines)
         order.completed = True
@@ -852,7 +954,6 @@ async def confirm(db: AsyncSession, order_id: int, *, current: CurrentUser) -> P
         order.modification_time = now
         await db.commit()
     order.__dict__['warnings'] = warnings
-    order.__dict__['receipts'] = generated
     return order
 
 
@@ -876,6 +977,41 @@ async def received_on_confirmed(db: AsyncSession, order_lines: Iterable[int]) ->
         .group_by(detail.purchase_order_detail)
     )
     return dict(rows.all())
+
+
+async def order_receipts(db: AsyncSession, order_id: int) -> list[dict[str, Any]]:
+    """Every receipt of the order, complementary and cancelled ones included, one query (#355)."""
+    receipt, detail = InventoryReceipt, InventoryReceiptDetail
+    rows = await db.execute(
+        select(
+            receipt.inventory_receipt_id,
+            receipt.warehouse,
+            receipt.facility,
+            receipt.completed,
+            receipt.cancelled,
+            func.count(detail.receipt_detail_id),
+        )
+        .outerjoin(detail, detail.receipt == receipt.inventory_receipt_id)
+        .where(receipt.purchase_order == order_id)
+        .group_by(
+            receipt.inventory_receipt_id,
+            receipt.warehouse,
+            receipt.facility,
+            receipt.completed,
+            receipt.cancelled,
+        )
+        .order_by(receipt.inventory_receipt_id)
+    )
+    return [
+        {
+            'inventory_receipt_id': receipt_id,
+            'warehouse': warehouse,
+            'facility': facility,
+            'line_count': line_count,
+            'status': derive_status(completed=completed, cancelled=cancelled),
+        }
+        for receipt_id, warehouse, facility, completed, cancelled, line_count in rows.all()
+    ]
 
 
 async def _summaries(db: AsyncSession, orders: Sequence[PurchaseOrder]) -> None:
@@ -915,10 +1051,11 @@ async def _summaries(db: AsyncSession, orders: Sequence[PurchaseOrder]) -> None:
 
 async def attach(db: AsyncSession, order: PurchaseOrder) -> PurchaseOrder:
     """Summary fields, lines with amounts, request links and receiving progress, and the
-    step's `warnings`, `skipped` and `receipts` (empty unless the step set them)."""
+    order's receipts, and the step's `warnings` and `skipped` (empty unless the step set them)."""
     await _summaries(db, [order])
-    for key in ('warnings', 'skipped', 'receipts'):
+    for key in ('warnings', 'skipped'):
         order.__dict__.setdefault(key, [])
+    order.__dict__['receipts'] = await order_receipts(db, order.purchase_order_id)
     lines = await _lines(db, order.purchase_order_id)
     request_of = dict(
         (
