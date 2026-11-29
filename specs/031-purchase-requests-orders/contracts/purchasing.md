@@ -1,6 +1,6 @@
 # Contract: Purchase Requests, Purchase Orders and Cost
 
-Base path: `/api/v1`. Every route needs a bearer token, and administrators bypass the privilege checks. Errors use the usual `{"detail": "..."}` shape. Write responses carry `warnings: [str]`, which never stop the operation.
+Base path: `/api/v1`. Every route needs a bearer token, and administrators bypass the privilege checks. Errors use the usual `{"detail": "..."}` shape. Write responses carry `warnings: [{code, detail, params}]`, which never stop the operation (#322, #353, #361; codes in spec 036's `error-codes.md`, `detail` the English text).
 
 ## Purchase requests: `/purchase-requests`
 
@@ -30,7 +30,7 @@ Object 86 is PurchaseRequest and 96 is PurchaseRequestApproval. "Facility" in th
 - **`PurchaseRequestResponse`:** the summary, plus `warnings`, plus `lines[]`, each with:
   - `purchase_request_detail_id`, `product`, `product_code`, `product_name`, `quantity`, `warehouse`, `to_purchase`, `min_order_qty`;
   - the live PO line, if any: `purchase_order_detail`, `purchase_order`, `purchase_order_status` (FR-010).
-- **Warnings:** below the minimum order quantity (FR-003).
+- **Warnings:** below the minimum order quantity (FR-003): `purchase_request.below_minimum` (#361).
 
 ## Purchase orders: `/purchase-orders`
 

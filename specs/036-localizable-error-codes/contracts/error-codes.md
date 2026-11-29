@@ -399,6 +399,7 @@ Spec 039. The PAC's own text is never a catalog value, with the one exception of
 | Code | Status | Params | Situation |
 |---|---|---|---|
 | `purchase_request.already_cancelled` | 409 | — | The request was already cancelled. |
+| `purchase_request.below_minimum` | 200 | product_id: int, product_code: str, quantity: decimal, min_order_qty: int (a `warnings[]` item) | A line's quantity is below the product's minimum order quantity; the line is saved. |
 | `purchase_request.facility_locked` | 409 | — | Once a request has a serial number it cannot change facility. |
 | `purchase_request.line_on_live_order` | 409 | line_id: int | The line cannot be unmarked because it is on a live purchase order. |
 | `purchase_request.line_without_quantity` | 422 | line_id: int | A line has no quantity at submit. |
