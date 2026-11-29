@@ -81,13 +81,24 @@ def test_a_line_without_quantity_is_not_submitted():
     [('1', 0), ('1', 1), ('6', 6), ('7', 6)],
 )
 def test_no_warning_at_or_above_the_minimum(quantity, minimum):  # noqa: ANN001
-    assert below_minimum_warning('P1', Decimal(quantity), minimum) is None
+    product = SimpleNamespace(product_id=1, code='P1', min_order_qty=minimum)
+    assert below_minimum_warning(product, Decimal(quantity)) is None
 
 
 def test_a_warning_below_the_minimum_names_it():
-    assert below_minimum_warning('P1', Decimal('2'), 6) == (
-        'P1: quantity 2 is below the minimum order quantity of 6'
-    )
+    product = SimpleNamespace(product_id=1, code='P1', min_order_qty=6)
+    warning = below_minimum_warning(product, Decimal('2.5'))
+    assert warning == {
+        'code': ErrorCode.PURCHASE_REQUEST_BELOW_MINIMUM,
+        'detail': 'P1: quantity 2.5 is below the minimum order quantity of 6',
+        'params': {
+            'product_id': 1,
+            'product_code': 'P1',
+            'quantity': '2.50',  # the stored scale
+            'min_order_qty': 6,
+        },
+    }
+    assert warning['code'].status == 200
 
 
 @pytest.mark.parametrize('minimum, expected', [(0, '1'), (1, '1'), (12, '12')])

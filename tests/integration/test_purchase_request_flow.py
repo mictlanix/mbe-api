@@ -113,12 +113,30 @@ async def test_below_the_minimum_is_saved_with_a_warning(client, db, seeded):
     response = await _add(client, request, boxed, quantity='2')
     assert response.status_code == 200
     assert response.json()['warnings'] == [
-        'BOX: quantity 2 is below the minimum order quantity of 6'
+        {
+            'code': 'purchase_request.below_minimum',
+            'detail': 'BOX: quantity 2 is below the minimum order quantity of 6',
+            'params': {
+                'product_id': boxed,
+                'product_code': 'BOX',
+                'quantity': '2.00',
+                'min_order_qty': 6,
+            },
+        }
     ]
     line_id = response.json()['lines'][0]['purchase_request_detail_id']
     response = await client.put(f'{URL}/{request}/lines/{line_id}', json={'quantity': '3'})
     assert response.json()['warnings'] == [
-        'BOX: quantity 3 is below the minimum order quantity of 6'
+        {
+            'code': 'purchase_request.below_minimum',
+            'detail': 'BOX: quantity 3 is below the minimum order quantity of 6',
+            'params': {
+                'product_id': boxed,
+                'product_code': 'BOX',
+                'quantity': '3.00',
+                'min_order_qty': 6,
+            },
+        }
     ]
     response = await client.put(f'{URL}/{request}/lines/{line_id}', json={'quantity': '6'})
     assert response.json()['warnings'] == []

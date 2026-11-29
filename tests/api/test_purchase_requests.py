@@ -16,6 +16,7 @@ from fastapi import HTTPException, status
 from httpx import ASGITransport, AsyncClient
 
 from app.core.deps import CurrentUser, get_current_user
+from app.core.error_codes import ErrorCode
 from app.db.session import get_db
 from app.enums import AccessRight
 from app.main import app
@@ -235,7 +236,18 @@ async def test_get_returns_the_request_with_its_lines_and_warnings() -> None:
         serial=12,
         comment='for May',
         lines=[_line(to_purchase=True, purchase_order_detail=5, purchase_order=2)],
-        warnings=['Product W-1 has no supplier'],
+        warnings=[
+            {
+                'code': ErrorCode.PURCHASE_REQUEST_BELOW_MINIMUM,
+                'detail': 'W-1: quantity 2 is below the minimum order quantity of 6',
+                'params': {
+                    'product_id': 3,
+                    'product_code': 'W-1',
+                    'quantity': '2.00',
+                    'min_order_qty': 6,
+                },
+            }
+        ],
     )
     with _service(request) as service:
         async with _client() as client:
@@ -249,7 +261,18 @@ async def test_get_returns_the_request_with_its_lines_and_warnings() -> None:
     assert body['lines'][0]['purchase_request_detail_id'] == 1
     assert body['lines'][0]['quantity'] == '2.00'
     assert (body['lines'][0]['to_purchase'], body['lines'][0]['purchase_order']) == (True, 2)
-    assert body['warnings'] == ['Product W-1 has no supplier']
+    assert body['warnings'] == [
+        {
+            'code': 'purchase_request.below_minimum',
+            'detail': 'W-1: quantity 2 is below the minimum order quantity of 6',
+            'params': {
+                'product_id': 3,
+                'product_code': 'W-1',
+                'quantity': '2.00',
+                'min_order_qty': 6,
+            },
+        }
+    ]
     assert service['get_request'].await_args.args[1] == 1
     service['attach'].assert_awaited_once()
 

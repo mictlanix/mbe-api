@@ -140,7 +140,7 @@ class PurchaseRequestLine(BaseModel):
 
 
 class PurchaseRequestResponse(PurchaseRequestSummary):
-    warnings: list[str] = []
+    warnings: list[WarningPart] = []
     lines: list[PurchaseRequestLine] = []
 
 

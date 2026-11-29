@@ -125,14 +125,26 @@ def submit_refusal(state: RequestStatus, lines: Sequence[Any]) -> Refusal | None
     return None
 
 
-def below_minimum_warning(code: str, quantity: Decimal, min_order_qty: int | None) -> str | None:
+def below_minimum_warning(product: Any, quantity: Decimal) -> dict[str, Any] | None:
     """FR-003: a quantity under the product's minimum order quantity is saved, with a warning."""
+    min_order_qty = product.min_order_qty
     if not min_order_qty or min_order_qty <= 1 or quantity >= min_order_qty:
         return None
-    return (
-        f'{code}: quantity {_plain(quantity)} is below the minimum order quantity of '
-        f'{min_order_qty}'
-    )
+    # The param keeps the stored scale (spec 036); `detail` keeps the plain text.
+    scale = PurchaseRequestDetail.__table__.c.quantity.type.scale
+    return {
+        'code': ErrorCode.PURCHASE_REQUEST_BELOW_MINIMUM,
+        'detail': (
+            f'{product.code}: quantity {_plain(quantity)} is below the minimum order quantity of '
+            f'{min_order_qty}'
+        ),
+        'params': {
+            'product_id': product.product_id,
+            'product_code': product.code,
+            'quantity': format(quantity.quantize(Decimal(1).scaleb(-scale)), 'f'),
+            'min_order_qty': min_order_qty,
+        },
+    }
 
 
 def default_quantity(min_order_qty: int | None) -> Decimal:
@@ -411,7 +423,7 @@ async def update(
 
 
 def _warn(request: PurchaseRequest, product: Product, quantity: Decimal) -> None:
-    warning = below_minimum_warning(product.code, quantity, product.min_order_qty)
+    warning = below_minimum_warning(product, quantity)
     request.__dict__['warnings'] = [warning] if warning else []
 
 

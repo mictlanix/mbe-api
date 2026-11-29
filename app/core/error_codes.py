@@ -320,6 +320,8 @@ class ErrorCode(StrEnum):
     PURCHASE_REQUEST_NOT_DRAFT = 'purchase_request.not_draft', 409
     PURCHASE_REQUEST_NOT_SUBMITTED = 'purchase_request.not_submitted', 409
     PURCHASE_REQUEST_WAREHOUSE_FACILITY_CHANGED = 'purchase_request.warehouse_facility_changed', 409
+    # A `warnings[]` item of a successful response, never raised: hence its 200.
+    PURCHASE_REQUEST_BELOW_MINIMUM = 'purchase_request.below_minimum', 200
 
     # quote
     QUOTE_ALREADY_CANCELLED = 'quote.already_cancelled', 409
