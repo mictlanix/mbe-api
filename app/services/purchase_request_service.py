@@ -130,6 +130,8 @@ def below_minimum_warning(product: Any, quantity: Decimal) -> dict[str, Any] | N
     min_order_qty = product.min_order_qty
     if not min_order_qty or min_order_qty <= 1 or quantity >= min_order_qty:
         return None
+    # The param keeps the stored scale (spec 036); `detail` keeps the plain text.
+    scale = PurchaseRequestDetail.__table__.c.quantity.type.scale
     return {
         'code': ErrorCode.PURCHASE_REQUEST_BELOW_MINIMUM,
         'detail': (
@@ -139,7 +141,7 @@ def below_minimum_warning(product: Any, quantity: Decimal) -> dict[str, Any] | N
         'params': {
             'product_id': product.product_id,
             'product_code': product.code,
-            'quantity': format(quantity, 'f'),
+            'quantity': format(quantity.quantize(Decimal(1).scaleb(-scale)), 'f'),
             'min_order_qty': min_order_qty,
         },
     }

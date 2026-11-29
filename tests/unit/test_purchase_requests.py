@@ -87,14 +87,14 @@ def test_no_warning_at_or_above_the_minimum(quantity, minimum):  # noqa: ANN001
 
 def test_a_warning_below_the_minimum_names_it():
     product = SimpleNamespace(product_id=1, code='P1', min_order_qty=6)
-    warning = below_minimum_warning(product, Decimal('2.50'))
+    warning = below_minimum_warning(product, Decimal('2.5'))
     assert warning == {
         'code': ErrorCode.PURCHASE_REQUEST_BELOW_MINIMUM,
         'detail': 'P1: quantity 2.5 is below the minimum order quantity of 6',
         'params': {
             'product_id': 1,
             'product_code': 'P1',
-            'quantity': '2.50',
+            'quantity': '2.50',  # the stored scale
             'min_order_qty': 6,
         },
     }

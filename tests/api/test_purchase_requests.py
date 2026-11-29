@@ -243,7 +243,7 @@ async def test_get_returns_the_request_with_its_lines_and_warnings() -> None:
                 'params': {
                     'product_id': 3,
                     'product_code': 'W-1',
-                    'quantity': '2',
+                    'quantity': '2.00',
                     'min_order_qty': 6,
                 },
             }
@@ -265,7 +265,12 @@ async def test_get_returns_the_request_with_its_lines_and_warnings() -> None:
         {
             'code': 'purchase_request.below_minimum',
             'detail': 'W-1: quantity 2 is below the minimum order quantity of 6',
-            'params': {'product_id': 3, 'product_code': 'W-1', 'quantity': '2', 'min_order_qty': 6},
+            'params': {
+                'product_id': 3,
+                'product_code': 'W-1',
+                'quantity': '2.00',
+                'min_order_qty': 6,
+            },
         }
     ]
     assert service['get_request'].await_args.args[1] == 1

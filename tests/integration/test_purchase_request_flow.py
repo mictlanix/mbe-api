@@ -119,7 +119,7 @@ async def test_below_the_minimum_is_saved_with_a_warning(client, db, seeded):
             'params': {
                 'product_id': boxed,
                 'product_code': 'BOX',
-                'quantity': '2',
+                'quantity': '2.00',
                 'min_order_qty': 6,
             },
         }
@@ -133,7 +133,7 @@ async def test_below_the_minimum_is_saved_with_a_warning(client, db, seeded):
             'params': {
                 'product_id': boxed,
                 'product_code': 'BOX',
-                'quantity': '3',
+                'quantity': '3.00',
                 'min_order_qty': 6,
             },
         }
