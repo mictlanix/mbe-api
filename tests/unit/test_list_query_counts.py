@@ -689,3 +689,53 @@ class TestItineraryStops:
         assert [s.__dict__['delivery_orders'] for s in stops] == [[i, 100 + i] for i in range(size)]
         assert all(len(s.__dict__['lines']) == 2 for s in stops)
         assert all(s.__dict__['customer_display_name'] == 'Cliente' for s in stops)
+
+
+class TestReceivableSalespersonNames:
+    """#363: the drill-down names each order's salesperson in one query, however many orders."""
+
+    @staticmethod
+    def _document(i: int, salesperson: int | None):
+        from datetime import datetime
+
+        from app.enums import CurrencyCode
+        from app.services.accounts_service import Document
+
+        return Document(
+            id=i, party=1, serial=i, date=datetime(2026, 1, 1), due_date=None, facility=1,
+            facility_code='F1', salesperson=salesperson, linked=(), currency=CurrencyCode.MXN,
+            exchange_rate=Decimal(1), total=Decimal(1), deductions=Decimal(0),
+            applied=Decimal(0), balance=Decimal(1),
+        )  # fmt: skip
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('size', PAGE_SIZES)
+    async def test_one_query_regardless_of_document_count(self, size: int) -> None:
+        from datetime import date
+
+        from app.services.accounts_service import _document_rows
+
+        # Salesperson 99 has no employee row left: its name is null, as sales_agent_name would be.
+        documents = [self._document(i, 7 if i % 2 else 99) for i in range(size)]
+        ana = SimpleNamespace(employee_id=7, first_name='Ana', last_name='Ruiz')
+        db = _db(_rows([ana]))
+
+        rows = await _document_rows(db, documents, date(2026, 1, 1))
+
+        assert db.execute.await_count == 1
+        assert [r['salesperson_name'] for r in rows] == [
+            'Ana Ruiz' if i % 2 else None for i in range(size)
+        ]
+
+    @pytest.mark.asyncio
+    async def test_no_query_when_nothing_has_a_salesperson(self) -> None:
+        from datetime import date
+
+        from app.services.accounts_service import _document_rows
+
+        db = _db()
+
+        rows = await _document_rows(db, [self._document(1, None)], date(2026, 1, 1))
+
+        assert db.execute.await_count == 0
+        assert rows[0]['salesperson_name'] is None

@@ -101,7 +101,7 @@ async def test_each_supplier_agrees_with_its_spec_032_balance(
     first, second = detail.json()['documents']
     assert (first['id'], second['id']) == (received, unreceived)
     assert first['serial'] is None and first['facility'] is None
-    assert first['salesperson'] is None
+    assert first['salesperson'] is None and first['salesperson_name'] is None
     assert first['linked'][0]['label'] == 'F1-12'
     assert (first['days_past_due'], first['bucket']) == (15, '1-30')
     assert (first['deductions'], first['applied'], first['balance']) == (

@@ -52,6 +52,7 @@ The drill-down.
   "documents": [{
     "id": 912345, "serial": 4410, "date": "…", "due_date": "…", "days_past_due": 12, "bucket": "1-30",
     "facility": 54, "facility_code": "CMZ", "salesperson": 77,
+    "salesperson_name": "Ana López",
     "linked": [{"id": 30111, "label": "A1234"}],
     "currency": "MXN", "exchange_rate": "1.0000",
     "total": "15000.00", "deductions": "0.00", "applied": "3000.00", "balance": "12000.00"
@@ -64,9 +65,10 @@ The drill-down.
 ```
 
 - **`documents`:** open documents in scope, oldest due first; documents without a due date come last.
+- **`salesperson_name`:** added by #363; the employee's name as `sales_agent_name` gives it, null when `salesperson` is null or the employee row is gone.
 - **`payments`:** the party's payments with credit above 0.01, the ones that can be applied (FR-020). On AR they're limited to the caller's facility unless they're an administrator or hold PaymentsEditor read (#271's rule). On AP they come from spec 032 and cover every facility.
 - **AP shape:**
-  - `serial` is null, and `facility` and `salesperson` are omitted;
+  - `serial` is null, and `facility`, `salesperson` and `salesperson_name` are omitted;
   - `linked` lists confirmed receipts, labelled with facility code and serial;
   - `deductions` is the returns figure, always 0.
 - **404** when the party doesn't exist.

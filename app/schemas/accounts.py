@@ -84,6 +84,8 @@ class OpenDocument(BaseModel):
     facility: int | None = None
     facility_code: str | None = None
     salesperson: int | None = None
+    #: As `sales_agent_name`; null without a salesperson or once the employee row is gone.
+    salesperson_name: str | None = None
     linked: list[LinkedDocument]
     currency: CurrencyCode
     exchange_rate: Decimal
