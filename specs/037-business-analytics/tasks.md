@@ -338,6 +338,7 @@ description: "Task list for spec 037, business analytics"
   - put `export_mode`, `column_widths`, the cell formats and `is_bulk_detail` in module-level functions that T044 tests directly;
   - `read_export(db, id, current)` returns `resource.not_found` for another user's row, shows RUNNING older than 10 minutes as FAILED, deletes the file and answers `analytics.export_expired` after expiry.
 - [X] T051 [US5] Add `POST /analytics/exports`, `GET /analytics/exports/{analytics_export_id}` and `GET /analytics/exports/{analytics_export_id}/file` to `app/api/v1/endpoints/analytics.py`. The POST checks the source's own privileges (and 113 for bulk detail kinds, FR-055/FR-060) and answers 200 with `Content-Disposition: attachment` or 202 with the job. T042, T043 and T044 pass.
+  - *Amended 2026-11-29 (#364): the POST always answers 202 with the job; an inline export is stored through the background path's finish step and comes back ready, and the tests download it from `/exports/{id}/file`.*
 - [X] T052 [P] [US5] First write `tests/integration/test_purge_exports.py`: the job removes an expired row and its file and keeps an unexpired one; it fails. Then write `app/jobs/purge_exports.py`, following `app/jobs/expire_orders.py`: delete the files and rows of exports past `expiry_time`, and print the count. The test passes.
 
 **Checkpoint**: every view exports in three formats, with the same numbers.

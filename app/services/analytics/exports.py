@@ -1,10 +1,10 @@
 """Analytics exports (spec 037, FR-050–FR-055, research R12, contracts/api.md "Exports").
 
 An export runs its source exactly as the screen does (the engine for a query, the dashboard, the
-detail) and writes that answer, so every value matches the JSON for the same request. Up to 10,000
-rows it is returned at once; above, an XLSX or CSV is written by a background task into
-`settings.exports_dir` and downloaded by its owner for 24 hours. A PDF is always written at once
-and holds at most 2,000 table rows.
+detail) and writes that answer, so every value matches the JSON for the same request. Every file
+is stored in `settings.exports_dir` and downloaded by its owner for 24 hours (#364): up to 10,000
+rows it is written within the request and ready at once; above, an XLSX or CSV is written by a
+background task. A PDF is always written within the request and holds at most 2,000 table rows.
 
 Writing a file is blocking work, so every writer and every file delete runs in a worker thread
 (constitution VI).
@@ -751,15 +751,31 @@ def _path(row: AnalyticsExport) -> Path:
     return Path(settings.exports_dir) / (row.file_name or '')
 
 
-async def start_background(db: AsyncSession, checked: Checked) -> AnalyticsExport:
-    row = AnalyticsExport(
+def _new_row(checked: Checked, status: ExportStatus) -> AnalyticsExport:
+    """The caller's export row: only its owner reads it (`read_export`)."""
+    return AnalyticsExport(
         user=checked.user,
         source=SOURCE_CODES[checked.source],
         format=FORMAT_CODES[checked.format],
         definition=checked.to_json(),
-        status=STATUS_CODES[ExportStatus.PENDING],
+        status=STATUS_CODES[status],
         creation_time=local_now(),
     )
+
+
+async def store(db: AsyncSession, checked: Checked, count: int, data: bytes) -> AnalyticsExport:
+    """A small export built within the request, stored as a background one stores its file and
+    ready at once (#364): the client downloads it from `/exports/{id}/file`, until its expiry."""
+    row = _new_row(checked, ExportStatus.RUNNING)
+    db.add(row)
+    await db.flush()
+    await _finish(row, checked.format, count, data)
+    await db.commit()
+    return row
+
+
+async def start_background(db: AsyncSession, checked: Checked) -> AnalyticsExport:
+    row = _new_row(checked, ExportStatus.PENDING)
     db.add(row)
     await db.commit()
     sessions = async_sessionmaker(db.bind, expire_on_commit=False)
@@ -776,18 +792,22 @@ async def _run(sessions: async_sessionmaker, export_id: int, checked: Checked) -
         await db.commit()
         try:
             count, table = await build_table(db, checked)
-            row.file_name = f'{export_id}.{checked.format.value}'
-            path = _path(row)
             data = await anyio.to_thread.run_sync(file_bytes, table, checked.format)
-            await anyio.to_thread.run_sync(_save, path, data)
-            row.row_count = count
-            row.status = STATUS_CODES[ExportStatus.READY]
-            row.completion_time = local_now()
-            row.expiry_time = row.completion_time + EXPIRY
+            await _finish(row, checked.format, count, data)
         except Exception:
             log.exception('analytics export %s failed', export_id)
             row.status = STATUS_CODES[ExportStatus.FAILED]
         await db.commit()
+
+
+async def _finish(row: AnalyticsExport, format_: ExportFormat, count: int, data: bytes) -> None:
+    """Write the file and mark the row ready for 24 hours. The caller commits."""
+    row.file_name = f'{row.analytics_export_id}.{format_.value}'
+    await anyio.to_thread.run_sync(_save, _path(row), data)
+    row.row_count = count
+    row.status = STATUS_CODES[ExportStatus.READY]
+    row.completion_time = local_now()
+    row.expiry_time = row.completion_time + EXPIRY
 
 
 def _save(path: Path, data: bytes) -> None:

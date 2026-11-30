@@ -38,7 +38,8 @@ Expected: everything passes, including:
   - CSV starts with the BOM;
   - PDF renders;
   - every value equals the JSON response (SC-004);
-  - more than 10,000 rows gives 202, then ready, then a download; another user gets 404; after expiry, 410.
+  - more than 10,000 rows gives 202, then ready, then a download; another user gets 404; after expiry, 410;
+  - amended 2026-11-29 (#364): a small export also gives 202, already ready, and downloads from the same route.
 
 ## 2. mbe_dev (read only until migration 031 is applied)
 

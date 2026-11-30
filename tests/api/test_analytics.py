@@ -19,6 +19,7 @@ from app.enums import AccessRight, SystemObject
 from app.main import app
 from app.models.user import AccessPrivilege
 from app.services.analytics import cache
+from tests.analytics_export import export
 from tests.integration.analytics_seed import L, sale
 from tests.integration.conftest import db, engine, seeded, sessions  # noqa: F401  (fixtures)
 from tests.problem import assert_problem
@@ -596,13 +597,13 @@ async def test_no_route_gives_cost_or_margin_without_the_cost_privilege(
 
     query = {**MAY, 'measures': VISIBLE, 'dimensions': ['product']}
     for source in ({'query': query}, {'detail': detail_body('lines')}):
-        as_csv = await http.post(f'{BASE}/exports', json={'format': 'csv', **source})
-        as_xlsx = await http.post(f'{BASE}/exports', json={'format': 'xlsx', **source})
+        as_csv = await export(http, {'format': 'csv', **source})
+        as_xlsx = await export(http, {'format': 'xlsx', **source})
         assert as_csv.status_code == as_xlsx.status_code == 200, (as_csv.text, as_xlsx.text)
         found |= sensitive_keys(as_csv.content.decode('utf-8-sig').splitlines()[0].split(','))
         sheet = openpyxl.load_workbook(io.BytesIO(as_xlsx.content))['Datos']
         found |= sensitive_keys([str(c.value).lower() for c in sheet[1]])
-    pdf = await http.post(f'{BASE}/exports', json={'format': 'pdf', 'dashboard': MAY})
+    pdf = await export(http, {'format': 'pdf', 'dashboard': MAY})
     assert pdf.status_code == 200, pdf.text
 
     assert found == set()

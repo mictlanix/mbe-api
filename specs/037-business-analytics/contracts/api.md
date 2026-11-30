@@ -17,7 +17,7 @@ The pseudo-schemas below are checked against `/openapi.json` by `tests/unit/test
 | POST | `/analytics/query` | the family of every requested measure | Rows, totals, comparison, top N (FR-010–FR-015) |
 | GET | `/analytics/dashboard` | sales or payments family | Every tile the caller may see (FR-031–FR-033) |
 | POST | `/analytics/detail` | family + read on the document kind (orders and lines 7, payments 8, refunds 22, credit notes 23) | The documents behind an aggregate (FR-040–FR-042) |
-| POST | `/analytics/exports` | as the source's route | Export a query, dashboard or detail. 200 with the file, or 202 with a job (FR-050–FR-055) |
+| POST | `/analytics/exports` | as the source's route | Export a query, dashboard or detail. 202 with the job, ready at once when small (FR-050–FR-055; amended by #364) |
 | GET | `/analytics/exports/{analytics_export_id}` | owner | Job status |
 | GET | `/analytics/exports/{analytics_export_id}/file` | owner | Download a ready export |
 
@@ -271,8 +271,10 @@ AnalyticsExportResponse:
 - A dashboard exports to PDF only. A detail export takes every page; its `skip` and `limit` are ignored.
 
 **Small and large exports** (FR-054):
-- At most 10,000 rows: `200` with the file (`Content-Disposition: attachment`).
+Amended 2026-11-29 (#364): every export answers `202` with `AnalyticsExportResponse`, so the operation has one success body. The OpenAPI declares no file on this route.
+- ~~At most 10,000 rows: `200` with the file (`Content-Disposition: attachment`).~~ At most 10,000 rows (and every PDF): written within the request and stored like a background export, so the job comes back `ready` with its `download_url`, `row_count` and `expiry_time`.
 - More than 10,000 rows (XLSX, CSV): `202` with `AnalyticsExportResponse`. Poll `GET /analytics/exports/{id}`; when `ready`, download `GET /analytics/exports/{id}/file` until `expiry_time` (24 h).
+- Either way the file downloads from `GET /analytics/exports/{id}/file`, for its owner only, until `expiry_time`.
 
 **PDF** caps at 2,000 table rows. A larger one is refused with `analytics.pdf_too_large`.
 
