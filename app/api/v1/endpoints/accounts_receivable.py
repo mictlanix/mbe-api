@@ -129,7 +129,7 @@ async def get_account_receivable(
     )
 
 
-@router.get('/{customer_id}/statement')
+@router.get('/{customer_id}/statement', response_class=Response, responses=rendering.PDF_RESPONSE)
 async def print_statement(
     customer_id: int,
     current: CurrentUser = Depends(_READ),
