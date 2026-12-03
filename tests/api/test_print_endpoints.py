@@ -264,6 +264,9 @@ _PDF_ROUTES = {
     '/api/v1/fiscal-documents/{fiscal_document_id}/pdf',
     '/api/v1/customer-payments/{customer_payment_id}/ticket',
     '/api/v1/customer-refunds/{customer_refund_id}/ticket',
+    # #364: the account statements (spec 033) were left without the declaration.
+    '/api/v1/accounts-receivable/{customer_id}/statement',
+    '/api/v1/accounts-payable/{supplier_id}/statement',
 }
 
 
@@ -280,8 +283,8 @@ def test_pdf_routes_declare_binary_schema() -> None:
     binary = {'schema': {'type': 'string', 'format': 'binary'}}
     paths = app.openapi()['paths']
     for path in declared | _PDF_ROUTES:
-        # The analytics exports (spec 037) also serve XLSX and CSV, and one is a POST: every file
-        # type they declare must be binary too.
+        # An analytics export's file (spec 037) is also served as XLSX or CSV: every file type it
+        # declares must be binary too.
         for operation in paths[path].values():
             content = operation['responses']['200']['content']
             if 'application/pdf' in content:

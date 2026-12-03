@@ -778,5 +778,14 @@
       "step": "implement"
     }
   ],
-  "telemetryInstanceId": "11461bd5-33de-432a-a3a2-2dd6d022780f"
+  "telemetryInstanceId": "11461bd5-33de-432a-a3a2-2dd6d022780f",
+  "amendments": [
+    {
+      "what": "FR-054 and User Story 5 scenario 4 reworded: POST /analytics/exports always answers 202, a small export stored and ready at once",
+      "why": "#364: a generated client gets one return type per operation, so the 200 file / 202 job split forced a hand-written call",
+      "by": "you",
+      "replanned": false,
+      "at": "2026-11-30T02:28:55.909Z"
+    }
+  ]
 }

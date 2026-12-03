@@ -9,6 +9,8 @@ from typing import Any
 
 from httpx import AsyncClient
 
+from tests.analytics_export import export
+
 URL = '/api/v1/analytics'
 #: Item fields the generic detail columns don't carry.
 NOT_EXPORTED = {'kind', 'id', 'product', 'figures'}
@@ -26,7 +28,7 @@ def _shown(value: Any) -> str:
 async def assert_export_matches(client: AsyncClient, detail: dict) -> list[dict[str, str]]:
     """Exports `detail` as CSV and asserts each line equals its JSON item; returns the lines."""
     shown = await client.post(f'{URL}/detail', json={**detail, 'limit': 100})
-    exported = await client.post(f'{URL}/exports', json={'format': 'csv', 'detail': detail})
+    exported = await export(client, {'format': 'csv', 'detail': detail})
     assert shown.status_code == 200, shown.text
     assert exported.status_code == 200, exported.text
     items = shown.json()['items']

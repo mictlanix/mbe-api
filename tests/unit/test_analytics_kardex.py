@@ -17,6 +17,7 @@ from app.core.errors import DomainError
 from app.schemas.analytics import AnalyticsKardexRequest
 from app.services import kardex_service
 from app.services.analytics import kardex
+from tests.analytics_export import export
 from tests.integration.conftest import (  # noqa: F401
     client,
     current_user,
@@ -136,7 +137,7 @@ async def test_the_kardex_exports_every_entry(client: AsyncClient, ledger: int) 
             'skip': 4, 'limit': 1,
         },
     }  # fmt: skip
-    response = await client.post('/api/v1/analytics/exports', json=body)
+    response = await export(client, body)
 
     assert response.status_code == 200, response.text
     lines = response.content.decode('utf-8-sig').splitlines()

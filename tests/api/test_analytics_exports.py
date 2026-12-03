@@ -29,6 +29,7 @@ from app.models.analytics import AnalyticsExport
 from app.models.user import AccessPrivilege
 from app.rendering import formatting
 from app.services.analytics import cache, exports
+from tests.analytics_export import export
 from tests.integration.analytics_seed import (
     L,
     credit_note,
@@ -119,7 +120,7 @@ DEFINITIONS = [
 
 
 async def _export(http: AsyncClient, fmt: str, **source: Any) -> Any:
-    return await http.post(f'{BASE}/exports', json={'format': fmt, **source})
+    return await export(http, {'format': fmt, **source})
 
 
 def _measure_values(answer: dict) -> list[list[str | None]]:
@@ -255,6 +256,44 @@ async def test_a_large_export_runs_in_the_background(
     assert downloaded.status_code == 200
     assert downloaded.content.startswith('﻿'.encode())
     assert len(downloaded.content.decode('utf-8-sig').splitlines()) == 6  # header, 4, total
+
+
+async def test_a_small_export_is_stored_and_ready_at_once(
+    http: AsyncClient,
+    month: None,
+) -> None:
+    """#364: always 202. A small export (a PDF here) is written within the request and stored as a
+    background one is, ready at once, for its owner only, for 24 hours."""
+    query = q('net_sales', dimensions=['product'])
+    started = await http.post(f'{BASE}/exports', json={'format': 'pdf', 'query': query})
+    job = started.json()
+    path = f'{BASE}/exports/{job["analytics_export_id"]}/file'
+    downloaded = await http.get(path)
+    app.dependency_overrides[get_current_user] = lambda: dataclasses.replace(ADMIN, user_id='other')
+    other = await http.get(path)
+
+    assert started.status_code == 202, started.text
+    assert (job['format'], job['status'], job['row_count']) == ('pdf', 'ready', 4)
+    assert job['download_url'].endswith(f'/{job["analytics_export_id"]}/file')
+    expiry = datetime.fromisoformat(job['expiry_time'])
+    assert expiry - datetime.fromisoformat(job['completion_time']) == exports.EXPIRY
+    assert (Path(settings.exports_dir) / f'{job["analytics_export_id"]}.pdf').exists()
+    assert downloaded.status_code == 200
+    assert downloaded.headers['content-type'] == 'application/pdf'
+    assert downloaded.headers['content-disposition'].endswith(f'"{job["analytics_export_id"]}.pdf"')
+    assert downloaded.content.startswith(b'%PDF')
+    assert_problem(other, 404, 'resource.not_found')
+
+
+def test_creating_an_export_declares_only_the_202() -> None:
+    """#364: one success body, so a generated client gets one return type."""
+    responses = app.openapi()['paths'][f'{BASE}/exports']['post']['responses']
+
+    assert [code for code in responses if code.startswith('2')] == ['202']
+    assert list(responses['202']['content']) == ['application/json']
+    assert responses['202']['content']['application/json']['schema'] == {
+        '$ref': '#/components/schemas/AnalyticsExportResponse'
+    }
 
 
 async def _row(db: AsyncSession, **values: Any) -> int:  # noqa: F811

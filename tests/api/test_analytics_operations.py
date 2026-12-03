@@ -33,6 +33,7 @@ from app.services.analytics.catalog import (
     MEASURES,
     Family,
 )
+from tests.analytics_export import export
 from tests.integration import inventory_seed
 from tests.integration.conftest import db, engine, seeded, sessions  # noqa: F401  (fixtures)
 from tests.integration.inventory_seed import Inventory, cost, product, setup_inventory
@@ -359,9 +360,7 @@ async def test_the_customer_export_gives_the_responses_figures(
     await grant(db, SALES, SystemObject.RECEIVED_PAYMENTS, SystemObject.ACCOUNTS_RECEIVABLE, *COST)
 
     answered = await http.get(f'{BASE}/customers/1', params=MAY)
-    exported = await http.post(
-        f'{BASE}/exports', json={'format': 'csv', 'customer': {'customer': 1, **MAY}}
-    )
+    exported = await export(http, {'format': 'csv', 'customer': {'customer': 1, **MAY}})
 
     assert answered.status_code == 200, answered.text
     assert exported.status_code == 200, exported.text
@@ -439,7 +438,7 @@ async def _sensitive_files(http: AsyncClient, name: str, source: dict) -> set[st
     found: set[str] = set()
     cost_value = name in VALUED
     for format_ in ('csv', 'xlsx', 'pdf'):
-        response = await http.post(f'{BASE}/exports', json={'format': format_, **source})
+        response = await export(http, {'format': format_, **source})
         assert response.status_code == 200, (name, format_, response.text)
         if format_ == 'csv':
             reader = csv.DictReader(io.StringIO(response.content.decode('utf-8-sig')))
@@ -736,9 +735,7 @@ async def test_a_dashboard_export_honours_its_families(
         return built[-1]
 
     monkeypatch.setattr(dashboard, 'build', spied)
-    pdf = await http.post(
-        f'{BASE}/exports', json={'format': 'pdf', 'dashboard': MAY | {'families': ['payments']}}
-    )
+    pdf = await export(http, {'format': 'pdf', 'dashboard': MAY | {'families': ['payments']}})
 
     assert pdf.status_code == 200, pdf.text
     assert {k.key for k in built[0].kpis} == {'collected', 'collected_today'}

@@ -26,6 +26,7 @@ from app.models.supplier import Supplier, SupplierPayment
 from app.services import (
     customer_payment_service,
     fiscal_document_service,
+    fk_expansion,
     sales_order_service,
     supplier_payment_service,
     totals,
@@ -518,7 +519,9 @@ async def summary(
     }
 
 
-def _document_row(document: Document, today: date) -> dict[str, Any]:
+def _document_row(
+    document: Document, today: date, salesperson_name: str | None = None
+) -> dict[str, Any]:
     days = days_past_due(document.due_date, today)
     return {
         'id': document.id,
@@ -530,6 +533,7 @@ def _document_row(document: Document, today: date) -> dict[str, Any]:
         'facility': document.facility,
         'facility_code': document.facility_code,
         'salesperson': document.salesperson,
+        'salesperson_name': salesperson_name,
         'linked': list(document.linked),
         'currency': document.currency,
         'exchange_rate': document.exchange_rate,
@@ -555,5 +559,21 @@ async def detail(
     )
     return {
         'summary': rows[party_id],
-        'documents': [_document_row(document, today) for document in documents],
+        'documents': await _document_rows(db, documents, today),
     }
+
+
+async def _document_rows(
+    db: AsyncSession, documents: Sequence[Document], today: date
+) -> list[dict[str, Any]]:
+    """The drill-down's rows, each salesperson named as `sales_agent_name` names the customer's
+    agent, in one query (#363). No query when no document has a salesperson, as on a supplier."""
+    salespeople = await fk_expansion.batch_fetch(
+        db, Employee, Employee.employee_id, (document.salesperson for document in documents)
+    )
+    return [
+        _document_row(
+            document, today, fk_expansion.employee_name(salespeople.get(document.salesperson))
+        )
+        for document in documents
+    ]

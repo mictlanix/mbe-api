@@ -251,6 +251,8 @@ class TestTheDrillDown:
         first = documents[0]
         assert first['linked'] == [{'id': invoice, 'label': 'RH9001'}]
         assert (first['facility_code'], first['salesperson']) == ('F1', 1)
+        assert first['salesperson_name'] == response.json()['summary']['sales_agent_name'], '#363'
+        assert first['salesperson_name'] == 'Ana Ruiz'
         assert (first['deductions'], first['balance']) == ('1000.00', '29000.00')
         assert first['days_past_due'] == 40 and first['bucket'] == '31-60'
         assert response.json()['summary']['owed'] == '39000.00'

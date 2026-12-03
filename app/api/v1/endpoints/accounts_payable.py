@@ -92,7 +92,7 @@ async def get_account_payable(
     )
 
 
-@router.get('/{supplier_id}/statement')
+@router.get('/{supplier_id}/statement', response_class=Response, responses=rendering.PDF_RESPONSE)
 async def print_statement(
     supplier_id: int,
     current: CurrentUser = Depends(_READ),

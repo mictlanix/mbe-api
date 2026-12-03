@@ -243,26 +243,18 @@ async def read_customer(
     return await customer.build(db, request, current)
 
 
-@router.post(
-    '/exports',
-    response_class=Response,
-    responses={
-        200: {
-            'description': 'The file, when it has at most 10,000 rows (every PDF).',
-            'content': {media: exports.FILE_SCHEMA for media in exports.MEDIA_TYPES.values()},
-        },
-        202: {'model': AnalyticsExportResponse, 'description': 'A background export to poll.'},
-    },
-)
+@router.post('/exports', response_model=AnalyticsExportResponse, status_code=202)
 async def create_export(
     request: AnalyticsExportRequest,
     current: CurrentUser = Depends(_any_family),
     db: AsyncSession = Depends(get_db),
-) -> Response:
+) -> AnalyticsExportResponse:
     """Export a query, the dashboard, a detail, a kardex or a customer 360 as XLSX, PDF or CSV
-    (FR-050–FR-055), from the same definition the screen ran. Up to 10,000 rows the file comes back
-    at once; above, an XLSX or CSV runs in the background and is downloaded by its owner for 24
-    hours. Bulk detail downloads (FR-055) need Download CSV files (113)."""
+    (FR-050–FR-055), from the same definition the screen ran. Always 202 with the export (#364):
+    up to 10,000 rows it is written at once and comes back `ready`; above, an XLSX or CSV runs in
+    the background, to poll on `GET /exports/{id}`. Either way its owner downloads the file from
+    `GET /exports/{id}/file` for 24 hours. Bulk detail downloads (FR-055) need Download CSV files
+    (113)."""
     checked = await exports.check(db, request, current)
     rows, answer = await exports.build_table(db, checked, count_only=True)
     mode = exports.export_mode(checked.format, rows)
@@ -274,21 +266,15 @@ async def create_export(
         )
     if mode == 'background':
         row = await exports.start_background(db, checked)
-        return JSONResponse(
-            exports.response_of(row, local_now()).model_dump(mode='json'), status_code=202
-        )
+        return exports.response_of(row, local_now())
     if answer is None:
         _, answer = await exports.build_table(db, checked)
     if checked.format is ExportFormat.PDF:
         content = await exports.render_pdf(db, checked, answer)
     else:
         content = await anyio.to_thread.run_sync(exports.file_bytes, answer, checked.format)
-    name = f'analytics-{checked.source.value}-{checked.request.start}-{checked.request.end}'
-    return Response(
-        content,
-        media_type=exports.MEDIA_TYPES[checked.format],
-        headers={'Content-Disposition': f'attachment; filename="{name}.{checked.format.value}"'},
-    )
+    row = await exports.store(db, checked, rows, content)
+    return exports.response_of(row, local_now())
 
 
 @router.get('/exports/{analytics_export_id}', response_model=AnalyticsExportResponse)
