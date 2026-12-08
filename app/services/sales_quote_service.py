@@ -34,6 +34,7 @@ from app.schemas.sales_quote import (
 from app.services import (
     customer_discount_service,
     documents,
+    fk_expansion,
     incidences,
     inventory_documents,
     mail,
@@ -163,6 +164,19 @@ async def attach_summary_totals(db: AsyncSession, quotes: Sequence[SalesQuote]) 
 
 
 # ── Header ────────────────────────────────────────────────────────────────────
+
+
+async def attach_names(db: AsyncSession, quote: SalesQuote) -> None:
+    """The customer, facility and salesperson names beside their ids, one query per kind (#370)."""
+    await fk_expansion.attach_names(
+        db,
+        [quote],
+        {
+            'customer_display_name': ('customer', Customer.customer_id, fk_expansion.row_name),
+            'facility_name': ('facility', Facility.facility_id, fk_expansion.row_name),
+            'salesperson_name': ('salesperson', Employee.employee_id, fk_expansion.employee_name),
+        },
+    )
 
 
 async def _customer_or_404(db: AsyncSession, customer_id: int) -> Customer:

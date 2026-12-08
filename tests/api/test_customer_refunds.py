@@ -4,7 +4,7 @@ The distinguishable 409s in `test_opening_against_*` are the point of the lifecy
 clarification — a clerk has to learn whether to confirm the order or cancel it.
 """
 
-from collections.abc import Generator
+from collections.abc import Generator, Iterator
 from datetime import datetime
 from decimal import Decimal
 from types import SimpleNamespace
@@ -415,3 +415,12 @@ async def test_unknown_refund_is_404() -> None:
             response = await client.get('/api/v1/customer-refunds/999')
 
     assert response.status_code == status.HTTP_404_NOT_FOUND
+
+
+@pytest.fixture(autouse=True)
+def _no_name_lookup() -> Iterator[None]:
+    """Stub the #370 name lookups: the database here is `None`. Their query counts are in
+    tests/unit/test_list_query_counts.py, the names in
+    tests/integration/test_sales_document_names.py."""
+    with patch('app.services.customer_refund_service.attach_names', AsyncMock()):
+        yield

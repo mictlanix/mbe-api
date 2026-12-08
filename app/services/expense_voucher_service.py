@@ -23,7 +23,7 @@ from app.core.deps import CurrentUser
 from app.core.error_codes import ErrorCode
 from app.core.errors import DomainError, not_found
 from app.enums import SourceType
-from app.models.core import CashDrawer, CashSession, Employee, Expense
+from app.models.core import CashDrawer, CashSession, Employee, Expense, Facility
 from app.models.purchases import ExpenseVoucher, ExpenseVoucherDetail
 from app.schemas.expense_vouchers import (
     ExpenseVoucherCreate,
@@ -32,7 +32,7 @@ from app.schemas.expense_vouchers import (
     ExpenseVoucherUpdate,
 )
 from app.schemas.sales_order import DocumentStatus, derive_status
-from app.services import cash_session_service, incidences
+from app.services import cash_session_service, fk_expansion, incidences
 from app.services import inventory_documents as inv
 from app.services.fk_expansion import batch_fetch, employee_name
 
@@ -140,6 +140,13 @@ async def attach(db: AsyncSession, voucher: ExpenseVoucher) -> ExpenseVoucher:
 async def get_voucher(db: AsyncSession, voucher_id: int) -> ExpenseVoucher | None:
     voucher = await db.get(ExpenseVoucher, voucher_id)
     return None if voucher is None else await attach(db, voucher)
+
+
+async def attach_names(db: AsyncSession, voucher: ExpenseVoucher) -> None:
+    """The facility's name beside its id (#370), in one query."""
+    await fk_expansion.attach_names(
+        db, [voucher], {'facility_name': ('facility', Facility.facility_id, fk_expansion.row_name)}
+    )
 
 
 async def _summaries(db: AsyncSession, vouchers: Sequence[ExpenseVoucher]) -> None:

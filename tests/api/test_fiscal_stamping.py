@@ -5,7 +5,7 @@ overridden. What the service does is covered in tests/unit/test_fiscal_stamping.
 tests/integration/test_stamp_flow.py.
 """
 
-from collections.abc import Generator
+from collections.abc import Generator, Iterator
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -412,3 +412,12 @@ async def test_a_refresh_refusal_is_returned_as_its_problem(
 
     body = assert_problem(response, code.status, str(code.value))
     assert body.get('params', {}) == (params or {})
+
+
+@pytest.fixture(autouse=True)
+def _no_name_lookup() -> Iterator[None]:
+    """Stub the #370 name lookups: the database here is `None`. Their query counts are in
+    tests/unit/test_list_query_counts.py, the names in
+    tests/integration/test_sales_document_names.py."""
+    with patch('app.services.fiscal_document_service.attach_names', AsyncMock()):
+        yield

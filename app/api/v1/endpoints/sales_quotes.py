@@ -19,7 +19,7 @@ from app.schemas.sales_quote import (
     SalesQuoteSummary,
     SalesQuoteUpdate,
 )
-from app.services import mail, print_contexts, sales_quote_service
+from app.services import mail, print_contexts, sales_order_service, sales_quote_service
 
 router = APIRouter()
 
@@ -35,6 +35,12 @@ async def _quote_or_404(db: AsyncSession, sales_quote_id: int):  # noqa: ANN202
     if quote is None:
         raise not_found('sales_quote', sales_quote_id)
     return quote
+
+
+async def _response(db: AsyncSession, quote) -> SalesQuoteResponse:  # noqa: ANN001
+    """The quote with the names beside its ids (#370)."""
+    await sales_quote_service.attach_names(db, quote)
+    return SalesQuoteResponse.model_validate(quote)
 
 
 @router.get('', response_model=ListResponse[SalesQuoteSummary])
@@ -70,7 +76,7 @@ async def create_sales_quote(
     db: AsyncSession = Depends(get_db),
 ) -> SalesQuoteResponse:
     quote = await sales_quote_service.create_quote(db, data, current=current)
-    return SalesQuoteResponse.model_validate(quote)
+    return await _response(db, quote)
 
 
 @router.get('/{sales_quote_id}', response_model=SalesQuoteResponse)
@@ -81,7 +87,7 @@ async def get_sales_quote(
 ) -> SalesQuoteResponse:
     quote = await _quote_or_404(db, sales_quote_id)
     await sales_quote_service.attach_derived(db, quote)
-    return SalesQuoteResponse.model_validate(quote)
+    return await _response(db, quote)
 
 
 @router.get('/{sales_quote_id}/document', response_class=Response, responses=rendering.PDF_RESPONSE)
@@ -125,7 +131,7 @@ async def update_sales_quote(
 ) -> SalesQuoteResponse:
     quote = await _quote_or_404(db, sales_quote_id)
     quote = await sales_quote_service.update_quote(db, quote, data, current=current)
-    return SalesQuoteResponse.model_validate(quote)
+    return await _response(db, quote)
 
 
 @router.post('/{sales_quote_id}/confirm', response_model=SalesQuoteResponse)
@@ -136,7 +142,7 @@ async def confirm_sales_quote(
 ) -> SalesQuoteResponse:
     quote = await _quote_or_404(db, sales_quote_id)
     quote = await sales_quote_service.confirm_quote(db, quote, current=current)
-    return SalesQuoteResponse.model_validate(quote)
+    return await _response(db, quote)
 
 
 @router.post('/{sales_quote_id}/cancel', response_model=SalesQuoteResponse)
@@ -147,7 +153,7 @@ async def cancel_sales_quote(
 ) -> SalesQuoteResponse:
     quote = await _quote_or_404(db, sales_quote_id)
     quote = await sales_quote_service.cancel_quote(db, quote, current=current)
-    return SalesQuoteResponse.model_validate(quote)
+    return await _response(db, quote)
 
 
 @router.post(
@@ -162,7 +168,7 @@ async def duplicate_sales_quote(
 ) -> SalesQuoteResponse:
     quote = await _quote_or_404(db, sales_quote_id)
     copy = await sales_quote_service.duplicate_quote(db, quote, current=current)
-    return SalesQuoteResponse.model_validate(copy)
+    return await _response(db, copy)
 
 
 @router.post(
@@ -177,6 +183,7 @@ async def convert_sales_quote(
 ) -> SalesOrderResponse:
     quote = await _quote_or_404(db, sales_quote_id)
     order = await sales_quote_service.convert_to_order(db, quote, current=current)
+    await sales_order_service.attach_names(db, order)
     return SalesOrderResponse.model_validate(order)
 
 
@@ -189,7 +196,7 @@ async def add_sales_quote_line(
 ) -> SalesQuoteResponse:
     quote = await _quote_or_404(db, sales_quote_id)
     quote = await sales_quote_service.add_line(db, quote, data, current=current)
-    return SalesQuoteResponse.model_validate(quote)
+    return await _response(db, quote)
 
 
 @router.put('/{sales_quote_id}/lines/{line_id}', response_model=SalesQuoteResponse)
@@ -205,7 +212,7 @@ async def update_sales_quote_line(
     if line is None:
         raise not_found('sales_quote_line', line_id, detail='Line not found')
     quote = await sales_quote_service.update_line(db, quote, line, data, current=current)
-    return SalesQuoteResponse.model_validate(quote)
+    return await _response(db, quote)
 
 
 @router.delete('/{sales_quote_id}/lines/{line_id}', response_model=SalesQuoteResponse)
@@ -220,4 +227,4 @@ async def remove_sales_quote_line(
     if line is None:
         raise not_found('sales_quote_line', line_id, detail='Line not found')
     quote = await sales_quote_service.remove_line(db, quote, line, current=current)
-    return SalesQuoteResponse.model_validate(quote)
+    return await _response(db, quote)

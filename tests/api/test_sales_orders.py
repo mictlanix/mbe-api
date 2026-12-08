@@ -5,7 +5,7 @@ service is patched, so these assert the HTTP contract rather than re-testing the
 covered in tests/unit/test_sales_order_service.py.
 """
 
-from collections.abc import Generator
+from collections.abc import Generator, Iterator
 from datetime import datetime
 from decimal import Decimal
 from types import SimpleNamespace
@@ -974,3 +974,12 @@ async def test_product_lookup_caps_the_ids() -> None:
         response, status.HTTP_422_UNPROCESSABLE_CONTENT, 'product.lookup_too_many'
     )
     assert body['params'] == {'max': 100}
+
+
+@pytest.fixture(autouse=True)
+def _no_name_lookup() -> Iterator[None]:
+    """Stub the #370 name lookups: the database here is `None`. Their query counts are in
+    tests/unit/test_list_query_counts.py, the names in
+    tests/integration/test_sales_document_names.py."""
+    with patch('app.services.sales_order_service.attach_names', AsyncMock()):
+        yield

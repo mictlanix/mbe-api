@@ -4,7 +4,7 @@ The HTTP contract only: `invoice_service` and the document reload are patched. W
 does is covered in tests/unit/test_invoice_service.py and tests/integration/test_invoice_flow.py.
 """
 
-from collections.abc import Generator
+from collections.abc import Generator, Iterator
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
@@ -542,3 +542,12 @@ async def test_a_service_refusal_is_returned_as_is(key: str, code: int, detail: 
 
     assert response.status_code == code
     assert response.json()['detail'] == detail
+
+
+@pytest.fixture(autouse=True)
+def _no_name_lookup() -> Iterator[None]:
+    """Stub the #370 name lookups: the database here is `None`. Their query counts are in
+    tests/unit/test_list_query_counts.py, the names in
+    tests/integration/test_sales_document_names.py."""
+    with patch('app.services.fiscal_document_service.attach_names', AsyncMock()):
+        yield

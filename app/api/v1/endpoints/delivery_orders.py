@@ -76,10 +76,9 @@ async def _with_lines(db: AsyncSession, order) -> DeliveryOrderResponse:  # noqa
     await delivery_order_service.attach_sales_orders(db, [order])
     await delivery_order_service.attach_names(db, [order])
     body = DeliveryOrderResponse.model_validate(order)
-    body.lines = [
-        DeliveryOrderLineResponse.model_validate(line)
-        for line in await delivery_order_service.lines_of(db, order.delivery_order_id)
-    ]
+    lines = await delivery_order_service.lines_of(db, order.delivery_order_id)
+    await delivery_order_service.attach_line_names(db, lines)
+    body.lines = [DeliveryOrderLineResponse.model_validate(line) for line in lines]
     return body
 
 
@@ -349,6 +348,7 @@ async def list_delivery_order_events(
 ) -> list[DeliveryOrderEventResponse]:
     await _visible_order_or_404(db, current, delivery_order_id)
     events = await delivery_order_service.events_of(db, delivery_order_id)
+    await delivery_order_service.attach_event_names(db, events)
     return [DeliveryOrderEventResponse.model_validate(e) for e in events]
 
 

@@ -231,6 +231,7 @@ class TestCreditNotes:
                 1,
                 Decimal('40'),
                 'Cliente',
+                'Matriz',
             )
             for i in range(1, size + 1)
         ]
@@ -244,7 +245,7 @@ class TestCreditNotes:
     @pytest.mark.asyncio
     async def test_remaining_comes_from_the_rows_unapplied_amount(self) -> None:
         note = SimpleNamespace(credit_note_id=1, cash_session=None)
-        row = (note, Decimal('116'), 1, Decimal('100'), 'Cliente Dos')
+        row = (note, Decimal('116'), 1, Decimal('100'), 'Cliente Dos', 'Matriz')
         db = _db(SimpleNamespace(scalar_one=lambda: 1), _rows([row]))
 
         (listed,), _ = await list_credit_notes(db, current=self._current())
@@ -252,6 +253,7 @@ class TestCreditNotes:
         assert listed.__dict__['remaining'] == Decimal('100')
         assert listed.__dict__['amount'] == Decimal('116')
         assert listed.__dict__['customer_display_name'] == 'Cliente Dos'
+        assert listed.__dict__['facility_name'] == 'Matriz'
 
 
 class TestCashSessions:
@@ -739,3 +741,136 @@ class TestReceivableSalespersonNames:
 
         assert db.execute.await_count == 0
         assert rows[0]['salesperson_name'] is None
+
+
+class TestSalesDocumentNames:
+    """#370 — the names beside a sales document's ids: one query per kind of name, for the
+    document and all its lines or for a whole page, never one per row."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('size', PAGE_SIZES)
+    async def test_one_query_per_kind_and_null_for_a_missing_row(self, size: int) -> None:
+        from app.models.core import Employee, Facility
+        from app.services import fk_expansion
+
+        # Facility 2 and employee 2 have no row left; employee is null on every other object.
+        objects = [
+            SimpleNamespace(facility=1 + i % 2, employee=None if i % 2 else 2) for i in range(size)
+        ]
+        db = _db(_rows([SimpleNamespace(facility_id=1, name='Matriz')]), _rows([]))
+
+        await fk_expansion.attach_names(
+            db,
+            objects,
+            {
+                'facility_name': ('facility', Facility.facility_id, fk_expansion.row_name),
+                'employee_name': ('employee', Employee.employee_id, fk_expansion.employee_name),
+            },
+        )
+
+        assert db.execute.await_count == 2
+        assert [o.facility_name for o in objects] == [
+            None if i % 2 else 'Matriz' for i in range(size)
+        ]
+        assert {o.employee_name for o in objects} == {None}
+
+    @pytest.mark.asyncio
+    async def test_no_query_for_no_objects_or_only_null_ids(self) -> None:
+        from app.models.core import Warehouse
+        from app.services import fk_expansion
+
+        names = {'warehouse_name': ('warehouse', Warehouse.warehouse_id, fk_expansion.row_name)}
+        line = SimpleNamespace(warehouse=None)
+        db = _db()
+
+        await fk_expansion.attach_names(db, [], names)
+        await fk_expansion.attach_names(db, [line], names)
+
+        assert db.execute.await_count == 0
+        assert line.warehouse_name is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('size', PAGE_SIZES)
+    async def test_a_sales_order_and_its_lines_cost_four_queries(self, size: int) -> None:
+        from app.services import sales_order_service
+
+        lines = [SimpleNamespace(warehouse=i) for i in range(size)]
+        order = SimpleNamespace(facility=1, point_sale=1, salesperson=1, lines=lines)
+        db = _db(*[_rows([])] * 4)
+
+        await sales_order_service.attach_names(db, order)
+
+        assert db.execute.await_count == 4
+
+    @pytest.mark.asyncio
+    async def test_a_sales_quote_costs_three_queries(self) -> None:
+        from app.services import sales_quote_service
+
+        db = _db(*[_rows([])] * 3)
+
+        await sales_quote_service.attach_names(
+            db, SimpleNamespace(customer=1, facility=1, salesperson=1)
+        )
+
+        assert db.execute.await_count == 3
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('size', PAGE_SIZES)
+    async def test_a_refund_and_its_lines_cost_two_queries(self, size: int) -> None:
+        from app.services import customer_refund_service
+
+        lines = [SimpleNamespace(warehouse=i) for i in range(size)]
+        db = _db(_rows([]), _rows([]))
+
+        await customer_refund_service.attach_names(db, SimpleNamespace(facility=1, lines=lines))
+
+        assert db.execute.await_count == 2
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('size', PAGE_SIZES)
+    async def test_a_page_of_payments_costs_one_query(self, size: int) -> None:
+        from app.services import customer_payment_service
+
+        db = _db(_rows([]))
+
+        await customer_payment_service.attach_names(
+            db, [SimpleNamespace(facility=i) for i in range(size)]
+        )
+
+        assert db.execute.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_an_expense_voucher_costs_one_query(self) -> None:
+        from app.services import expense_voucher_service
+
+        db = _db(_rows([]))
+
+        await expense_voucher_service.attach_names(db, SimpleNamespace(facility=1))
+
+        assert db.execute.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_a_fiscal_document_costs_two_queries(self) -> None:
+        from app.services import fiscal_document_service
+
+        db = _db(_rows([]), _rows([]))
+
+        await fiscal_document_service.attach_names(db, SimpleNamespace(customer=1, facility=1))
+
+        assert db.execute.await_count == 2
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('size', PAGE_SIZES)
+    async def test_delivery_lines_and_events_cost_one_query_each(self, size: int) -> None:
+        from app.services import delivery_order_service
+
+        db = _db(_rows([]), _rows([]))
+
+        await delivery_order_service.attach_line_names(
+            db, [SimpleNamespace(warehouse=i) for i in range(size)]
+        )
+        await delivery_order_service.attach_event_names(
+            db, [SimpleNamespace(employee=i) for i in range(size)]
+        )
+
+        assert db.execute.await_count == 2

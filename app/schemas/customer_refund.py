@@ -48,6 +48,9 @@ class CustomerRefundLineResponse(BaseModel):
     tax_included: bool
     currency: CurrencyCode
     warehouse: int | None
+    #: The warehouse's name, joined from `warehouse` (#370): it may be another facility's. `null`
+    #: when the line names no warehouse or the row is gone.
+    warehouse_name: str | None = None
     refundable_quantity: Decimal
     subtotal: Decimal
     tax_total: Decimal
@@ -66,6 +69,8 @@ class CustomerRefundResponse(BaseModel):
     )
     sales_person: int
     facility: int
+    #: The facility's name, joined from `facility` (#370). `null` only if the row is gone.
+    facility_name: str | None = None
     serial: int | None
     date: LocalDateTime | None
     currency: CurrencyCode

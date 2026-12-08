@@ -55,6 +55,7 @@ async def test_remaining_is_what_delivery_orders_do_not_cover(
                 'product_code': 'P1',
                 'product_name': 'Producto Uno',
                 'warehouse': 1,
+                'warehouse_name': 'Almacén',
                 'quantity': '10.0000',
                 'covered': '4.0000',
                 'remaining': '6.0000',

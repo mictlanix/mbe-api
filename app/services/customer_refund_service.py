@@ -28,7 +28,7 @@ from app.core.deps import CurrentUser
 from app.core.error_codes import ErrorCode
 from app.core.errors import DomainError, not_found
 from app.enums import CurrencyCode, PaymentMethod, PaymentType, TransactionType
-from app.models.core import PointSale, Warehouse
+from app.models.core import Facility, PointSale, Warehouse
 from app.models.customer import Customer
 from app.models.fiscal import FiscalDocument, FiscalDocumentDetail, FiscalDocumentXml
 from app.models.product import Product
@@ -46,6 +46,7 @@ from app.services import (
     cash_session_service,
     customer_payment_service,
     documents,
+    fk_expansion,
     inventory_documents,
     sales_order_service,
     stock_ledger,
@@ -328,6 +329,19 @@ async def attach_customer_names(db: AsyncSession, refunds: Sequence[CustomerRefu
         refund.__dict__['customer_display_name'] = (
             None if refund.customer is None else names.get(refund.customer)
         )
+
+
+async def attach_names(db: AsyncSession, refund: CustomerRefund) -> None:
+    """The facility's name and each line's warehouse name, one query per kind (#370). `refund`
+    must already carry its `lines` (`attach_derived`)."""
+    await fk_expansion.attach_names(
+        db, [refund], {'facility_name': ('facility', Facility.facility_id, fk_expansion.row_name)}
+    )
+    await fk_expansion.attach_names(
+        db,
+        refund.__dict__.get('lines', []),
+        {'warehouse_name': ('warehouse', Warehouse.warehouse_id, fk_expansion.row_name)},
+    )
 
 
 async def attach_summary_totals(db: AsyncSession, refunds: Sequence[CustomerRefund]) -> None:

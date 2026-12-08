@@ -50,6 +50,12 @@ async def _writable_order_or_404(  # noqa: ANN202
     return order
 
 
+async def _response(db: AsyncSession, order) -> SalesOrderResponse:  # noqa: ANN001
+    """The order with the names beside its ids (#370)."""
+    await sales_order_service.attach_names(db, order)
+    return SalesOrderResponse.model_validate(order)
+
+
 @router.get('', response_model=ListResponse[SalesOrderSummary])
 async def list_sales_orders(
     mine: bool = Query(False),
@@ -151,7 +157,7 @@ async def create_sales_order(
     db: AsyncSession = Depends(get_db),
 ) -> SalesOrderResponse:
     order = await sales_order_service.create_order(db, data, current=current)
-    return SalesOrderResponse.model_validate(order)
+    return await _response(db, order)
 
 
 @router.get('/{sales_order_id}', response_model=SalesOrderResponse)
@@ -162,7 +168,7 @@ async def get_sales_order(
 ) -> SalesOrderResponse:
     order = await _order_or_404(db, sales_order_id)
     await sales_order_service.attach_derived(db, order)
-    return SalesOrderResponse.model_validate(order)
+    return await _response(db, order)
 
 
 @router.put('/{sales_order_id}', response_model=SalesOrderResponse)
@@ -174,7 +180,7 @@ async def update_sales_order(
 ) -> SalesOrderResponse:
     order = await _writable_order_or_404(db, current, sales_order_id)
     order = await sales_order_service.update_order(db, order, data, current=current)
-    return SalesOrderResponse.model_validate(order)
+    return await _response(db, order)
 
 
 @router.get('/{sales_order_id}/payments', response_model=list[OrderApplicationResponse])
@@ -225,7 +231,7 @@ async def confirm_sales_order(
 ) -> SalesOrderResponse:
     order = await _writable_order_or_404(db, current, sales_order_id)
     order = await sales_order_service.confirm_order(db, order, current=current)
-    return SalesOrderResponse.model_validate(order)
+    return await _response(db, order)
 
 
 @router.post('/{sales_order_id}/cancel', response_model=SalesOrderResponse)
@@ -236,7 +242,7 @@ async def cancel_sales_order(
 ) -> SalesOrderResponse:
     order = await _writable_order_or_404(db, current, sales_order_id)
     order = await sales_order_service.cancel_order(db, order, current=current)
-    return SalesOrderResponse.model_validate(order)
+    return await _response(db, order)
 
 
 @router.post('/{sales_order_id}/lines', response_model=SalesOrderResponse)
@@ -248,7 +254,7 @@ async def add_sales_order_line(
 ) -> SalesOrderResponse:
     order = await _writable_order_or_404(db, current, sales_order_id)
     order = await sales_order_service.add_line(db, order, data, current=current)
-    return SalesOrderResponse.model_validate(order)
+    return await _response(db, order)
 
 
 @router.put('/{sales_order_id}/lines/{line_id}', response_model=SalesOrderResponse)
@@ -264,7 +270,7 @@ async def update_sales_order_line(
     if line is None:
         raise not_found('sales_order_line', line_id, detail='Line not found')
     order = await sales_order_service.update_line(db, order, line, data, current=current)
-    return SalesOrderResponse.model_validate(order)
+    return await _response(db, order)
 
 
 @router.delete('/{sales_order_id}/lines/{line_id}', response_model=SalesOrderResponse)
@@ -279,4 +285,4 @@ async def remove_sales_order_line(
     if line is None:
         raise not_found('sales_order_line', line_id, detail='Line not found')
     order = await sales_order_service.remove_line(db, order, line, current=current)
-    return SalesOrderResponse.model_validate(order)
+    return await _response(db, order)

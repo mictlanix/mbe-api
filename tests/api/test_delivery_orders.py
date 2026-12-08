@@ -5,7 +5,7 @@ service is patched, so these assert the HTTP contract rather than re-testing ser
 in tests/unit/test_delivery_order_service.py.
 """
 
-from collections.abc import Generator
+from collections.abc import Generator, Iterator
 from datetime import datetime
 from decimal import Decimal
 from types import SimpleNamespace
@@ -787,3 +787,15 @@ async def test_a_bad_proof_photo_answers_422_with_the_image_code(content, code, 
 
     body = assert_problem(response, 422, code)
     assert body.get('params') == params or (params is None and not body.get('params'))
+
+
+@pytest.fixture(autouse=True)
+def _no_line_or_event_name_lookup() -> Iterator[None]:
+    """Stub the #370 name lookups: the database here is `None`. Their query counts are in
+    tests/unit/test_list_query_counts.py, the names in
+    tests/integration/test_sales_document_names.py."""
+    with (
+        patch('app.services.delivery_order_service.attach_line_names', AsyncMock()),
+        patch('app.services.delivery_order_service.attach_event_names', AsyncMock()),
+    ):
+        yield

@@ -1,6 +1,6 @@
 """Tests for the /sales-quotes endpoints."""
 
-from collections.abc import Generator
+from collections.abc import Generator, Iterator
 from datetime import datetime
 from decimal import Decimal
 from types import SimpleNamespace
@@ -334,3 +334,15 @@ async def test_discount_above_one_is_rejected() -> None:
             )
 
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
+@pytest.fixture(autouse=True)
+def _no_name_lookup() -> Iterator[None]:
+    """Stub the #370 name lookups: the database here is `None`. Their query counts are in
+    tests/unit/test_list_query_counts.py, the names in
+    tests/integration/test_sales_document_names.py."""
+    with (
+        patch('app.services.sales_quote_service.attach_names', AsyncMock()),
+        patch('app.services.sales_order_service.attach_names', AsyncMock()),
+    ):
+        yield

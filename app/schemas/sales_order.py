@@ -82,6 +82,9 @@ class SalesOrderLineResponse(BaseModel):
     currency: CurrencyCode
     exchange_rate: Decimal
     warehouse: int | None
+    #: The warehouse's name, joined from `warehouse` (#370): it may be another facility's. `null`
+    #: when the line names no warehouse or the row is gone.
+    warehouse_name: str | None = None
     comment: str | None
     # Derived, never stored (spec Assumption 7)
     subtotal: Decimal
@@ -166,9 +169,16 @@ class SalesOrderResponse(BaseModel):
 
     sales_order_id: int
     facility: int
+    #: The facility's name, joined from `facility` (#370). `null` only if the row is gone.
+    facility_name: str | None = None
     serial: int | None
     point_sale: int
+    #: The point of sale's name, joined from `point_sale` (#370). `null` only if the row is gone.
+    point_sale_name: str | None = None
     salesperson: int
+    #: The salesperson's first and last name, as every `creator_name` (#370). `null` only if the
+    #: employee row is gone.
+    salesperson_name: str | None = None
     customer: int
     customer_name: str | None
     sales_quote: int | None

@@ -11,6 +11,8 @@ from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from app.models.core import Facility
+from app.models.customer import Customer
 from app.models.fiscal import (
     FiscalDocument,
     FiscalDocumentCancellation,
@@ -18,6 +20,7 @@ from app.models.fiscal import (
     FiscalDocumentRelation,
     FiscalDocumentXml,
 )
+from app.services import fk_expansion
 from app.services.pac.provider import SIMULATED_PAC_RFC
 
 DocumentStatus = Literal[
@@ -238,6 +241,18 @@ async def get_document(db: AsyncSession, fiscal_document_id: int) -> FiscalDocum
         else []
     )
     return document
+
+
+async def attach_names(db: AsyncSession, document: FiscalDocument) -> None:
+    """The customer's and the facility's names beside their ids, one query each (#370)."""
+    await fk_expansion.attach_names(
+        db,
+        [document],
+        {
+            'customer_display_name': ('customer', Customer.customer_id, fk_expansion.row_name),
+            'facility_name': ('facility', Facility.facility_id, fk_expansion.row_name),
+        },
+    )
 
 
 async def list_documents(

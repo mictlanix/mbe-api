@@ -67,4 +67,6 @@ class ExpenseVoucherSummary(BaseModel):
 
 
 class ExpenseVoucherResponse(ExpenseVoucherSummary):
+    #: The facility's name, joined from `facility` (#370). `null` only if the row is gone.
+    facility_name: str | None = None
     lines: list[ExpenseVoucherLine] = []
