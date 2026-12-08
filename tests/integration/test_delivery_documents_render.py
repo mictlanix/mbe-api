@@ -251,6 +251,41 @@ async def test_a_cancelled_order_is_stamped(db: AsyncSession, seeded: None) -> N
         assert 'CANCELADA' in text
 
 
+async def test_the_cancelled_stamp_is_a_banner_above_the_lines(
+    db: AsyncSession, seeded: None
+) -> None:
+    """#366: the stamp sits in the flow above the lines with no white background, so it hides none
+    of them; every line's text survives into the PDF."""
+    for fulfillment in (FulfillmentType.DELIVERY, FulfillmentType.PICKUP):
+        _, line = await seed.sales_order_for(
+            db, terms=PaymentTerms.IMMEDIATE, paid=True, due_date=seed.WHEN
+        )
+        products = [
+            await seed.product(db, code=f'C{fulfillment}{n}', name=f'Tapado{fulfillment}{n}')
+            for n in range(5)
+        ]
+        order = await seed.delivery_order(
+            db,
+            fulfillment_type=fulfillment,
+            status=DeliveryOrderStatus.CANCELLED,
+            lines=[(product, '1', 1, line) for product in products],
+        )
+
+        delivery = await delivery_order_service.get_order(db, order)
+        template, context = await print_contexts.delivery_ticket_context(db, delivery)
+        html = rendering.environment.get_template(template).render(context)
+        start = html.index('id="cancellation_stamp"')
+        stamp = html[start : html.index('</div>', start)]
+        assert 'background-color' not in stamp and 'position: absolute' not in stamp
+        assert 'rotate' not in stamp and 'CANCELADA' in stamp
+        assert start < html.index('<table>', start) < html.index(f'Tapado{fulfillment}0')
+
+        _, text, _ = await _ticket(db, order)
+        assert 'CANCELADA' in text
+        for n in range(5):
+            assert f'Tapado{fulfillment}{n}' in text
+
+
 async def test_a_long_ticket_is_still_one_page(db: AsyncSession, seeded: None) -> None:
     """SC-005, ticket half: the cut at #ticket-end holds for 34 lines."""
     _, detail = await seed.sales_order_for(

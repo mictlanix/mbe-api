@@ -388,9 +388,10 @@ async def test_sale_ticket_cancellation_stamp_is_not_clipped(
     text = page.extract_text(visitor_text=visit)
 
     assert 'Cancelado' in text
+    assert 'Producto Uno' in text  # the banner above the lines hides none of them (#366)
     box = page.mediabox
     assert fragments
-    # Each fragment's origin: its baseline start, which is the leftmost point of the rotated word.
+    # Each fragment's origin: its baseline start.
     for fragment, x, y in fragments:
         assert float(box.left) <= x <= float(box.right), (fragment, x, float(box.right))
         assert float(box.bottom) <= y <= float(box.top), (fragment, y, float(box.top))
