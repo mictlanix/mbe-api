@@ -231,6 +231,7 @@ async def create_customer_payment(
     payment = await customer_payment_service.create_payment(db, data, current=current)
     await customer_payment_service.attach_customer_names(db, [payment])
     await customer_payment_service.attach_last_rejections(db, [payment])
+    await customer_payment_service.attach_names(db, [payment])
     return CustomerPaymentResponse.model_validate(payment)
 
 
@@ -244,6 +245,7 @@ async def get_customer_payment(
     await customer_payment_service.attach_unapplied(db, payment)
     await customer_payment_service.attach_customer_names(db, [payment])
     await customer_payment_service.attach_last_rejections(db, [payment])
+    await customer_payment_service.attach_names(db, [payment])
     return CustomerPaymentResponse.model_validate(payment)
 
 
@@ -334,6 +336,7 @@ async def verify_customer_payment(
     payment = await customer_payment_service.verify_payment(db, payment, current=current)
     await customer_payment_service.attach_customer_names(db, [payment])
     await customer_payment_service.attach_last_rejections(db, [payment])
+    await customer_payment_service.attach_names(db, [payment])
     return CustomerPaymentResponse.model_validate(payment)
 
 
@@ -351,4 +354,5 @@ async def reject_customer_payment(
     )
     await customer_payment_service.attach_customer_names(db, [payment])
     await customer_payment_service.attach_last_rejections(db, [payment])
+    await customer_payment_service.attach_names(db, [payment])
     return CustomerPaymentResponse.model_validate(payment)

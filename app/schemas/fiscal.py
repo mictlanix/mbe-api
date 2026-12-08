@@ -14,7 +14,7 @@ from app.enums import (
     PaymentMethod,
     PaymentTerms,
 )
-from app.schemas import LocalDateTime
+from app.schemas import CUSTOMER_DISPLAY_NAME_DESCRIPTION, LocalDateTime
 from app.schemas.sales_quote import QuoteEmailRequest
 from app.schemas.sat_catalog import SatCatalogResponse
 
@@ -175,7 +175,15 @@ class FiscalDocumentResponse(FiscalDocumentSummary):
     cancellation_date: LocalDateTime | None
     cancellation_reason: str | None
     customer: int | None = None
+    #: The customer's own name, joined from `customer` (#370). `null` when the document names no
+    #: customer or the row is gone; `recipient_name` is the name the CFDI was issued to.
+    customer_display_name: str | None = Field(
+        default=None, description=CUSTOMER_DISPLAY_NAME_DESCRIPTION
+    )
     facility: int | None = None
+    #: The facility's name, joined from `facility` (#370). `null` when the document names no
+    #: facility or the row is gone.
+    facility_name: str | None = None
     payment_date: date | None = None
     payment_amount: Decimal | None = None
     payment_reference: str | None = None

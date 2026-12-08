@@ -26,6 +26,8 @@ class CreditNoteResponse(BaseModel):
     customer_payment: int
     #: The backing payment's facility (FR-006).
     facility: int
+    #: The facility's name, joined from `facility` (#370). `null` only if the row is gone.
+    facility_name: str | None = None
     amount: Decimal
     remaining: Decimal
     refunded: Decimal

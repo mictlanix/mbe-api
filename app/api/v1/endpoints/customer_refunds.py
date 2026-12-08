@@ -44,6 +44,12 @@ async def _refund_or_404(  # noqa: ANN202
     return refund
 
 
+async def _response(db: AsyncSession, refund) -> CustomerRefundResponse:  # noqa: ANN001
+    """The refund with the names beside its ids (#370)."""
+    await customer_refund_service.attach_names(db, refund)
+    return CustomerRefundResponse.model_validate(refund)
+
+
 @router.get('', response_model=ListResponse[CustomerRefundSummary])
 async def list_customer_refunds(
     customer: int | None = Query(None),
@@ -101,7 +107,7 @@ async def open_customer_refund(
     db: AsyncSession = Depends(get_db),
 ) -> CustomerRefundResponse:
     refund = await customer_refund_service.open_refund(db, data.sales_order, current=current)
-    return CustomerRefundResponse.model_validate(refund)
+    return await _response(db, refund)
 
 
 @router.get('/{customer_refund_id}', response_model=CustomerRefundResponse)
@@ -112,7 +118,7 @@ async def get_customer_refund(
 ) -> CustomerRefundResponse:
     refund = await _refund_or_404(db, current, customer_refund_id)
     await customer_refund_service.attach_derived(db, refund)
-    return CustomerRefundResponse.model_validate(refund)
+    return await _response(db, refund)
 
 
 @router.get(
@@ -149,7 +155,7 @@ async def update_customer_refund_line(
     if line is None:
         raise not_found('customer_refund_line', line_id, detail='Line not found')
     refund = await customer_refund_service.update_line(db, refund, line, data, current=current)
-    return CustomerRefundResponse.model_validate(refund)
+    return await _response(db, refund)
 
 
 @router.post('/{customer_refund_id}/confirm', response_model=CustomerRefundResponse)
@@ -163,7 +169,7 @@ async def confirm_customer_refund(
     refund = await customer_refund_service.confirm_refund(
         db, refund, payout=data.payout, current=current
     )
-    return CustomerRefundResponse.model_validate(refund)
+    return await _response(db, refund)
 
 
 @router.post('/{customer_refund_id}/cancel', response_model=CustomerRefundResponse)
@@ -174,4 +180,4 @@ async def cancel_customer_refund(
 ) -> CustomerRefundResponse:
     refund = await _refund_or_404(db, current, customer_refund_id)
     refund = await customer_refund_service.cancel_refund(db, refund, current=current)
-    return CustomerRefundResponse.model_validate(refund)
+    return await _response(db, refund)

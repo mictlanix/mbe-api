@@ -4,7 +4,7 @@ The HTTP contract only: `invoice_service` and the document reload are patched. W
 does is covered in the unit and integration tests of `invoice_service`.
 """
 
-from collections.abc import Generator
+from collections.abc import Generator, Iterator
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -409,3 +409,12 @@ async def test_a_missing_document_is_404(key: str) -> None:
     assert response.status_code == status.HTTP_404_NOT_FOUND
     assert response.json()['detail'] == 'Fiscal document not found'
     called.assert_not_awaited()
+
+
+@pytest.fixture(autouse=True)
+def _no_name_lookup() -> Iterator[None]:
+    """Stub the #370 name lookups: the database here is `None`. Their query counts are in
+    tests/unit/test_list_query_counts.py, the names in
+    tests/integration/test_sales_document_names.py."""
+    with patch('app.services.fiscal_document_service.attach_names', AsyncMock()):
+        yield

@@ -24,7 +24,7 @@ from app.core.error_codes import ErrorCode
 from app.core.errors import DomainError, not_found
 from app.enums import DeliveryOrderStatus as S
 from app.enums import FulfillmentType, ItineraryStatus, PaymentTerms, TransactionType
-from app.models.core import Address, Facility, Warehouse
+from app.models.core import Address, Employee, Facility, Warehouse
 from app.models.customer import Customer
 from app.models.logistics import (
     DeliveriesItinerary,
@@ -37,7 +37,7 @@ from app.models.logistics import (
 )
 from app.models.sales import SalesOrder, SalesOrderDetail
 from app.schemas.delivery_order import DeliveryOrderLineRequest
-from app.services import delivery_events, documents, stock_ledger
+from app.services import delivery_events, documents, fk_expansion, stock_ledger
 from app.services.address_service import address_label
 
 TERMINAL = delivery_events.TERMINAL
@@ -467,6 +467,23 @@ async def attach_names(db: AsyncSession, orders: Sequence[DeliveryOrder]) -> Non
         order.__dict__['facility_name'] = facilities.get(order.facility)
 
 
+async def attach_line_names(db: AsyncSession, lines: Sequence[DeliveryOrderDetail]) -> None:
+    """Each line's warehouse name, in one query for all of them (#370). A line may draw on
+    another facility's warehouse."""
+    await fk_expansion.attach_names(
+        db, lines, {'warehouse_name': ('warehouse', Warehouse.warehouse_id, fk_expansion.row_name)}
+    )
+
+
+async def attach_event_names(db: AsyncSession, events: Sequence[DeliveryOrderEvent]) -> None:
+    """Each event's employee name, in one query for the whole history (#370)."""
+    await fk_expansion.attach_names(
+        db,
+        events,
+        {'employee_name': ('employee', Employee.employee_id, fk_expansion.employee_name)},
+    )
+
+
 async def list_orders(
     db: AsyncSession,
     *,
@@ -580,12 +597,15 @@ async def deliverable_lines(
         SalesOrderDetail.product_code,
         SalesOrderDetail.product_name,
         SalesOrderDetail.warehouse,
+        # Joined so the page stays one query (#370); outer, so a missing row nulls the name.
+        Warehouse.name.label('warehouse_name'),
         SalesOrderDetail.quantity,
         SalesOrder.facility,
     )
     query = (
         select(*keys, line_id.label('sales_order_detail'), covered.label('covered'))
         .join(SalesOrder, SalesOrder.sales_order_id == SalesOrderDetail.sales_order)
+        .outerjoin(Warehouse, Warehouse.warehouse_id == SalesOrderDetail.warehouse)
         .outerjoin(
             covering,
             DeliveryOrderDetail.sales_order_detail == SalesOrderDetail.sales_order_detail_id,

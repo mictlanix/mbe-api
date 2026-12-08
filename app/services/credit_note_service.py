@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.deps import CurrentUser
+from app.models.core import Facility
 from app.models.customer import Customer
 from app.models.sales import CreditNote, CustomerPayment, SalesOrderPayment
 from app.services import totals
@@ -61,8 +62,8 @@ def _unapplied():  # noqa: ANN202 — a SQL expression
 
 
 def _notes_query() -> Select:
-    """Each note with its payment's amount and facility, its unapplied amount, and its customer's
-    name (#283), joined so a page stays one query."""
+    """Each note with its payment's amount and facility, its unapplied amount, its customer's
+    name (#283) and its facility's name (#370), joined so a page stays one query."""
     return (
         select(
             CreditNote,
@@ -70,9 +71,11 @@ def _notes_query() -> Select:
             CustomerPayment.facility,
             _unapplied().label('unapplied'),
             Customer.name,
+            Facility.name.label('facility_name'),
         )
         .join(CustomerPayment, CustomerPayment.customer_payment_id == CreditNote.customer_payment)
         .outerjoin(Customer, Customer.customer_id == CreditNote.customer)
+        .outerjoin(Facility, Facility.facility_id == CustomerPayment.facility)
     )
 
 
@@ -87,10 +90,16 @@ def _open(query: Select) -> Select:
 
 
 def _attach(
-    note: CreditNote, amount: Decimal, facility: int, unapplied: Decimal, customer_name: str | None
+    note: CreditNote,
+    amount: Decimal,
+    facility: int,
+    unapplied: Decimal,
+    customer_name: str | None,
+    facility_name: str | None,
 ) -> CreditNote:
     refunded_to_customer = note.cash_session is not None
     note.__dict__['customer_display_name'] = customer_name
+    note.__dict__['facility_name'] = facility_name
     # Positive for a cash payout's note too, whose backing payment is the cash that left (#286)
     note.__dict__['amount'] = abs(amount)
     note.__dict__['facility'] = facility

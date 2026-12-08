@@ -6,7 +6,7 @@ tests/integration/test_print_render.py, and the queries in
 tests/integration/test_fiscal_document_queries.py.
 """
 
-from collections.abc import Generator
+from collections.abc import Generator, Iterator
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -461,3 +461,12 @@ async def test_detail_returns_the_customer_facility_relations_and_line_links() -
         },
     ]
     assert (body['lines'][0]['product'], body['lines'][0]['order_detail']) == (12, 34)
+
+
+@pytest.fixture(autouse=True)
+def _no_name_lookup() -> Iterator[None]:
+    """Stub the #370 name lookups: the database here is `None`. Their query counts are in
+    tests/unit/test_list_query_counts.py, the names in
+    tests/integration/test_sales_document_names.py."""
+    with patch('app.services.fiscal_document_service.attach_names', AsyncMock()):
+        yield

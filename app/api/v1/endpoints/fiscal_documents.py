@@ -106,7 +106,7 @@ async def get_fiscal_document(
     _: CurrentUser = Depends(_READ),
     db: AsyncSession = Depends(get_db),
 ) -> FiscalDocumentResponse:
-    return FiscalDocumentResponse.model_validate(await _document_or_404(db, fiscal_document_id))
+    return await _response(db, fiscal_document_id)
 
 
 @router.get('/{fiscal_document_id}/xml', response_class=Response, responses=_XML_RESPONSE)
@@ -173,7 +173,10 @@ async def print_fiscal_document(
 
 
 async def _response(db: AsyncSession, fiscal_document_id: int) -> FiscalDocumentResponse:
-    return FiscalDocumentResponse.model_validate(await _document_or_404(db, fiscal_document_id))
+    """The document with the names beside its ids (#370)."""
+    document = await _document_or_404(db, fiscal_document_id)
+    await fiscal_document_service.attach_names(db, document)
+    return FiscalDocumentResponse.model_validate(document)
 
 
 @router.post('', response_model=FiscalDocumentResponse, status_code=status.HTTP_201_CREATED)

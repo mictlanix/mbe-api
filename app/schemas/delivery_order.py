@@ -17,6 +17,9 @@ class DeliveryOrderLineResponse(BaseModel):
     product_code: str
     product_name: str
     warehouse: int
+    #: The warehouse's name, joined from `warehouse` (#370): it may be another facility's. `null`
+    #: only if the row is gone.
+    warehouse_name: str | None = None
     quantity: Decimal
     committed_quantity: Decimal
     delivered_quantity: Decimal
@@ -62,6 +65,9 @@ class DeliverableLineResponse(BaseModel):
     product_name: str
     # Null when the sale named none; `add_line` then dispatches from the delivery order's facility.
     warehouse: int | None
+    #: The warehouse's name, joined from `warehouse` (#370): it may be another facility's. `null`
+    #: when the sale named none or the row is gone.
+    warehouse_name: str | None = None
     quantity: Decimal
     covered: Decimal
 
@@ -165,6 +171,9 @@ class DeliveryOrderEventResponse(BaseModel):
     from_status: DeliveryOrderStatus | None
     to_status: DeliveryOrderStatus
     employee: int
+    #: The employee's first and last name, as every `creator_name` (#370). `null` only if the
+    #: employee row is gone.
+    employee_name: str | None = None
     event_time: LocalDateTime
     reason: str | None
 

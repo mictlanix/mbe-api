@@ -23,7 +23,7 @@ from app.core.deps import CurrentUser
 from app.core.error_codes import ErrorCode
 from app.core.errors import DomainError, not_found
 from app.enums import CurrencyCode, FiscalDocumentType, SourceType
-from app.models.core import Employee
+from app.models.core import Employee, Facility
 from app.models.customer import Customer
 from app.models.fiscal import FiscalDocument, FiscalDocumentDetail, FiscalDocumentRelation
 from app.models.incidence import Incidence
@@ -39,6 +39,7 @@ from app.services import (
     cash_session_service,
     documents,
     fiscal_document_service,
+    fk_expansion,
     incidences,
     sales_order_service,
     totals,
@@ -232,6 +233,13 @@ async def attach_customer_names(db: AsyncSession, payments: Sequence[CustomerPay
         payment.__dict__['customer_display_name'] = names.get(payment.customer)
 
 
+async def attach_names(db: AsyncSession, payments: Sequence[CustomerPayment]) -> None:
+    """The facilities' names for a page of payments, in one query (#370)."""
+    await fk_expansion.attach_names(
+        db, payments, {'facility_name': ('facility', Facility.facility_id, fk_expansion.row_name)}
+    )
+
+
 def _is_rejection():  # noqa: ANN202
     return and_(
         Incidence.source == int(SourceType.CUSTOMER_PAYMENT),
@@ -413,6 +421,7 @@ async def list_payments(
     await attach_summary_unapplied(db, items)
     await attach_customer_names(db, items)
     await attach_last_rejections(db, items)
+    await attach_names(db, items)
     return items, total
 
 

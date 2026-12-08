@@ -78,9 +78,18 @@ class SalesQuoteResponse(BaseModel):
 
     sales_quote_id: int
     facility: int
+    #: The facility's name, joined from `facility` (#370). `null` only if the row is gone.
+    facility_name: str | None = None
     serial: int | None
     salesperson: int
+    #: The salesperson's first and last name, as every `creator_name` (#370). `null` only if the
+    #: employee row is gone.
+    salesperson_name: str | None = None
     customer: int
+    #: The customer's own name, joined from `customer` (#370), as on `SalesQuoteSummary`.
+    customer_display_name: str | None = Field(
+        default=None, description=CUSTOMER_DISPLAY_NAME_DESCRIPTION
+    )
     payment_terms: PaymentTerms
     date: LocalDateTime
     due_date: LocalDateTime

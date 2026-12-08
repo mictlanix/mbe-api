@@ -42,6 +42,12 @@ async def _voucher_or_404(db: AsyncSession, voucher_id: int, current: CurrentUse
     return voucher
 
 
+async def _response(db: AsyncSession, voucher) -> ExpenseVoucherResponse:  # noqa: ANN001
+    """The voucher with the names beside its ids (#370)."""
+    await service.attach_names(db, voucher)
+    return ExpenseVoucherResponse.model_validate(voucher)
+
+
 @router.get('', response_model=ListResponse[ExpenseVoucherSummary])
 async def list_expense_vouchers(
     voucher_status: str | None = Query(None, alias='status'),
@@ -79,7 +85,7 @@ async def create_expense_voucher(
     db: AsyncSession = Depends(get_db),
 ) -> ExpenseVoucherResponse:
     voucher = await service.create_voucher(db, data, current=current)
-    return ExpenseVoucherResponse.model_validate(voucher)
+    return await _response(db, voucher)
 
 
 @router.get('/{voucher_id}', response_model=ExpenseVoucherResponse)
@@ -88,7 +94,7 @@ async def get_expense_voucher(
     current: CurrentUser = Depends(_READ),
     db: AsyncSession = Depends(get_db),
 ) -> ExpenseVoucherResponse:
-    return ExpenseVoucherResponse.model_validate(await _voucher_or_404(db, voucher_id, current))
+    return await _response(db, await _voucher_or_404(db, voucher_id, current))
 
 
 @router.put('/{voucher_id}', response_model=ExpenseVoucherResponse)
@@ -99,7 +105,7 @@ async def update_expense_voucher(
     db: AsyncSession = Depends(get_db),
 ) -> ExpenseVoucherResponse:
     voucher = await service.update_voucher(db, voucher_id, data, current=current)
-    return ExpenseVoucherResponse.model_validate(voucher)
+    return await _response(db, voucher)
 
 
 @router.post('/{voucher_id}/lines', response_model=ExpenseVoucherResponse)
@@ -110,7 +116,7 @@ async def add_expense_voucher_line(
     db: AsyncSession = Depends(get_db),
 ) -> ExpenseVoucherResponse:
     voucher = await service.add_line(db, voucher_id, data, current=current)
-    return ExpenseVoucherResponse.model_validate(voucher)
+    return await _response(db, voucher)
 
 
 @router.put('/{voucher_id}/lines/{line_id}', response_model=ExpenseVoucherResponse)
@@ -122,7 +128,7 @@ async def update_expense_voucher_line(
     db: AsyncSession = Depends(get_db),
 ) -> ExpenseVoucherResponse:
     voucher = await service.update_line(db, voucher_id, line_id, data, current=current)
-    return ExpenseVoucherResponse.model_validate(voucher)
+    return await _response(db, voucher)
 
 
 @router.delete('/{voucher_id}/lines/{line_id}', response_model=ExpenseVoucherResponse)
@@ -133,7 +139,7 @@ async def remove_expense_voucher_line(
     db: AsyncSession = Depends(get_db),
 ) -> ExpenseVoucherResponse:
     voucher = await service.remove_line(db, voucher_id, line_id, current=current)
-    return ExpenseVoucherResponse.model_validate(voucher)
+    return await _response(db, voucher)
 
 
 @router.post('/{voucher_id}/confirm', response_model=ExpenseVoucherResponse)
@@ -143,7 +149,7 @@ async def confirm_expense_voucher(
     db: AsyncSession = Depends(get_db),
 ) -> ExpenseVoucherResponse:
     voucher = await service.confirm_voucher(db, voucher_id, current=current)
-    return ExpenseVoucherResponse.model_validate(voucher)
+    return await _response(db, voucher)
 
 
 @router.post('/{voucher_id}/cancel', response_model=ExpenseVoucherResponse)
@@ -154,7 +160,7 @@ async def cancel_expense_voucher(
 ) -> ExpenseVoucherResponse:
     """A draft only; a confirmed voucher is voided instead."""
     voucher = await service.cancel_draft(db, voucher_id, current=current)
-    return ExpenseVoucherResponse.model_validate(voucher)
+    return await _response(db, voucher)
 
 
 @router.post('/{voucher_id}/void', response_model=ExpenseVoucherResponse)
@@ -166,7 +172,7 @@ async def void_expense_voucher(
 ) -> ExpenseVoucherResponse:
     """A confirmed voucher, while its session is open (FR-004, FR-005)."""
     voucher = await service.void_voucher(db, voucher_id, data.reason, current=current)
-    return ExpenseVoucherResponse.model_validate(voucher)
+    return await _response(db, voucher)
 
 
 @router.get('/{voucher_id}/ticket', response_class=Response, responses=rendering.PDF_RESPONSE)

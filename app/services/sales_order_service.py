@@ -28,7 +28,7 @@ from app.core.error_codes import ErrorCode
 from app.core.errors import DomainError, not_found
 from app.db.session import NAMED_LOCKS
 from app.enums import CurrencyCode, FiscalDocumentType, FulfillmentType, OrderOrigin, PaymentTerms
-from app.models.core import ExchangeRate, Facility, Warehouse
+from app.models.core import Employee, ExchangeRate, Facility, PointSale, Warehouse
 from app.models.customer import Customer
 from app.models.fiscal import (
     FiscalDocument,
@@ -59,6 +59,7 @@ from app.services import (
     customer_discount_service,
     documents,
     fiscal_document_service,
+    fk_expansion,
     image_service,
     inventory_documents,
     stock_ledger,
@@ -779,6 +780,28 @@ async def attach_customer_names(
         # `__dict__` rather than the attribute: there is no such column on the model, and the
         # instance may be shared through the identity map (see `attach_derived`).
         order.__dict__['customer_display_name'] = names.get(order.customer)
+
+
+async def attach_names(db: AsyncSession, order: SalesOrder) -> None:
+    """The facility, point-of-sale and salesperson names, and each line's warehouse name (#370).
+
+    One query per kind for the order and all its lines. `order` must already carry its `lines`
+    (`attach_derived`).
+    """
+    await fk_expansion.attach_names(
+        db,
+        [order],
+        {
+            'facility_name': ('facility', Facility.facility_id, fk_expansion.row_name),
+            'point_sale_name': ('point_sale', PointSale.point_sale_id, fk_expansion.row_name),
+            'salesperson_name': ('salesperson', Employee.employee_id, fk_expansion.employee_name),
+        },
+    )
+    await fk_expansion.attach_names(
+        db,
+        order.__dict__.get('lines', []),
+        {'warehouse_name': ('warehouse', Warehouse.warehouse_id, fk_expansion.row_name)},
+    )
 
 
 def _status(order: SalesOrder) -> str:
