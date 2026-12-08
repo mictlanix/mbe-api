@@ -49,6 +49,7 @@ from app.services import incidences, mail, print_contexts, totals, warehouse_ser
 from app.services import inventory_documents as inv
 from app.services import purchase_request_service as requests
 from app.services.delivery_itinerary_service import _pos_warehouse
+from app.services.fk_expansion import batch_fetch, employee_name
 from app.services.sales_quote_service import _recipients_context
 
 # ── States (R1) ───────────────────────────────────────────────────────────────
@@ -1053,6 +1054,13 @@ async def attach(db: AsyncSession, order: PurchaseOrder) -> PurchaseOrder:
     """Summary fields, lines with amounts, request links and receiving progress, and the
     order's receipts, and the step's `warnings` and `skipped` (empty unless the step set them)."""
     await _summaries(db, [order])
+    employees = await batch_fetch(
+        db, Employee, Employee.employee_id, (order.creator, order.updater)
+    )
+    order.__dict__.update(
+        creator_name=employee_name(employees.get(order.creator)),
+        updater_name=employee_name(employees.get(order.updater)),
+    )
     for key in ('warnings', 'skipped'):
         order.__dict__.setdefault(key, [])
     order.__dict__['receipts'] = await order_receipts(db, order.purchase_order_id)

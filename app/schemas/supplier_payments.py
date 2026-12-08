@@ -124,6 +124,9 @@ class SupplierPaymentSummary(BaseModel):
     comment: str | None
     cash_session: int | None
     creator: int
+    #: Joined names, null when the row is gone (#370).
+    facility_name: str | None = None
+    creator_name: str | None = None
     #: The sum of live applications.
     applied: Decimal
     #: What is left to apply: the amount less `applied`; 0 once cancelled, or on a legacy payment.

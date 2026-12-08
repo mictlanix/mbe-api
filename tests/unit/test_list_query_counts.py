@@ -33,6 +33,9 @@ from app.services.customer_refund_service import (
 )
 from app.services.purchase_order_service import order_receipts
 from app.services.purchase_request_service import (
+    _summaries as request_summaries,
+)
+from app.services.purchase_request_service import (
     attach_last_rejections as request_last_rejections,
 )
 from app.services.sales_order_service import (
@@ -40,6 +43,7 @@ from app.services.sales_order_service import (
 )
 from app.services.sales_order_service import attach_summary_totals as order_summary_totals
 from app.services.sales_quote_service import attach_summary_totals as quote_summary_totals
+from app.services.supplier_payment_service import _summaries as payment_summaries
 
 
 def _db(*result_sets) -> AsyncMock:
@@ -495,6 +499,103 @@ class TestPurchaseRequestLastRejections:
 
         assert db.execute.await_count == 0
         assert all(r.rejection_time is None for r in requests)
+
+
+class TestPurchaseRequestNames:
+    """#370 — warehouse, facility and employee names: one query each for the whole page."""
+
+    @staticmethod
+    def _requests(size: int) -> list[SimpleNamespace]:
+        return [
+            SimpleNamespace(
+                purchase_request_id=i,
+                warehouse=1 + i % 2,
+                creator=1,
+                updater=i,
+                approved=False,
+                completed=False,
+                cancelled=False,
+            )
+            for i in range(1, size + 1)
+        ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('size', PAGE_SIZES)
+    async def test_five_queries_regardless_of_page_size(self, size: int) -> None:
+        warehouse = SimpleNamespace(warehouse_id=1, facility=1, name='W')
+        # Warehouses, line counts, rejections, facilities, employees.
+        db = _db(_rows([warehouse]), _rows([]), _rows([]), _rows([]), _rows([]))
+
+        await request_summaries(db, self._requests(size))
+
+        assert db.execute.await_count == 5
+
+    @pytest.mark.asyncio
+    async def test_names_are_attached_and_a_missing_row_is_null(self) -> None:
+        requests = self._requests(2)
+        warehouse = SimpleNamespace(warehouse_id=2, facility=1, name='Almacén')
+        rejection = SimpleNamespace(instance_id=1, comment='no', updater=1, modification_time=1)
+        facility = SimpleNamespace(facility_id=1, name='Matriz')
+        ana = SimpleNamespace(employee_id=1, first_name='Ana', last_name='Ruiz')
+        db = _db(_rows([warehouse]), _rows([]), _rows([rejection]), _rows([facility]), _rows([ana]))
+
+        await request_summaries(db, requests)
+
+        assert db.execute.await_count == 5
+        names = (
+            'warehouse_name',
+            'facility_name',
+            'creator_name',
+            'updater_name',
+            'rejected_by_name',
+        )
+        assert [tuple(r.__dict__[n] for n in names) for r in requests] == [
+            ('Almacén', 'Matriz', 'Ana Ruiz', 'Ana Ruiz', 'Ana Ruiz'),
+            (None, None, 'Ana Ruiz', None, None),
+        ]
+
+
+class TestSupplierPaymentNames:
+    """#370 — facility and creator names: one query each for the whole page."""
+
+    @staticmethod
+    def _payments(size: int) -> list[SimpleNamespace]:
+        return [
+            SimpleNamespace(
+                supplier_payment_id=i,
+                supplier=1,
+                facility=None if i == 2 else 1,
+                creator=i,
+                cancelled=False,
+                amount=Decimal(1),
+                serial=i,
+            )
+            for i in range(1, size + 1)
+        ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('size', PAGE_SIZES)
+    async def test_four_queries_regardless_of_page_size(self, size: int) -> None:
+        # Supplier names, applied amounts, facilities, creators.
+        db = _db(_rows([]), _rows([]), _rows([]), _rows([]))
+
+        await payment_summaries(db, self._payments(size))
+
+        assert db.execute.await_count == 4
+
+    @pytest.mark.asyncio
+    async def test_names_are_attached_and_a_missing_row_is_null(self) -> None:
+        payments = self._payments(2)
+        facility = SimpleNamespace(facility_id=1, name='Matriz')
+        ana = SimpleNamespace(employee_id=1, first_name='Ana', last_name='Ruiz')
+        db = _db(_rows([]), _rows([]), _rows([facility]), _rows([ana]))
+
+        await payment_summaries(db, payments)
+
+        assert [(p.__dict__['facility_name'], p.__dict__['creator_name']) for p in payments] == [
+            ('Matriz', 'Ana Ruiz'),
+            (None, None),
+        ]
 
 
 class TestPurchaseOrderReceipts:

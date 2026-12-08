@@ -26,7 +26,7 @@ from app.core.deps import CurrentUser
 from app.core.error_codes import ErrorCode
 from app.core.errors import DomainError, not_found
 from app.enums import PaymentMethod, SourceType
-from app.models.core import CashDrawer, Facility
+from app.models.core import CashDrawer, Employee, Facility
 from app.models.inventory import InventoryReceipt
 from app.models.purchases import (
     PurchaseOrder,
@@ -44,6 +44,7 @@ from app.schemas.supplier_payments import (
 )
 from app.services import cash_session_service, documents, incidences, totals
 from app.services import inventory_documents as inv
+from app.services.fk_expansion import batch_fetch, employee_name
 from app.services.purchase_order_service import order_status, order_totals
 
 CUTOFF_NOT_SET = 'Balances start at the cutoff, which is not set yet'
@@ -191,7 +192,8 @@ async def _applications(db: AsyncSession, payment_id: int) -> list[PurchaseOrder
 
 
 async def _summaries(db: AsyncSession, payments: Sequence[SupplierPayment]) -> None:
-    """`status`, `supplier_name`, `applied` and `credit`, with two grouped reads."""
+    """`status`, `supplier_name`, `applied`, `credit`, and the facility and creator names (#370),
+    with one grouped read each. A name is null when its row is gone."""
     if not payments:
         return
     names = dict(
@@ -204,11 +206,18 @@ async def _summaries(db: AsyncSession, payments: Sequence[SupplierPayment]) -> N
         ).all()
     )
     applied = await payment_applied(db, [p.supplier_payment_id for p in payments])
+    facilities = await batch_fetch(
+        db, Facility, Facility.facility_id, (p.facility for p in payments)
+    )
+    creators = await batch_fetch(db, Employee, Employee.employee_id, (p.creator for p in payments))
     for payment in payments:
         live = applied.get(payment.supplier_payment_id, Decimal(0))
+        facility = facilities.get(payment.facility)
         payment.__dict__.update(
             status=PaymentStatus.CANCELLED if payment.cancelled else PaymentStatus.COMPLETED,
             supplier_name=names.get(payment.supplier),
+            facility_name=facility.name if facility else None,
+            creator_name=employee_name(creators.get(payment.creator)),
             applied=live,
             credit=payment_credit(payment, live),
         )

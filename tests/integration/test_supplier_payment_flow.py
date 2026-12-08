@@ -260,6 +260,40 @@ async def test_list_filters(client, db, seeded):  # noqa: ANN001
     assert (await client.get(URL, params={'status': 'draft'})).status_code == 422
 
 
+async def test_payments_and_their_list_rows_carry_the_names(client, db, seeded):  # noqa: ANN001
+    """#370 — the facility and creator names; a legacy payment without a facility has none."""
+    from app.models.core import Employee, Facility
+
+    vendor, product = await _setup(db)
+    order = await _po(db, vendor, product, '100')
+    admin = await db.get(Employee, 1)
+    names = (
+        (await db.get(Facility, 1)).name,
+        f'{admin.first_name} {admin.last_name}'.strip(),
+    )
+
+    payment = await _pay(client, vendor, '100')
+    assert (payment['facility_name'], payment['creator_name']) == names
+    pid = payment['supplier_payment_id']
+    applied = await client.post(
+        f'{URL}/{pid}/applications',
+        json={'applications': [{'purchase_order': order, 'amount': '50'}]},
+    )
+    assert (applied.json()['facility_name'], applied.json()['creator_name']) == names
+    got = (await client.get(f'{URL}/{pid}')).json()
+    assert (got['facility_name'], got['creator_name']) == names
+    cancelled = (await client.post(f'{URL}/{pid}/cancel', json={'reason': 'x'})).json()
+    assert (cancelled['facility_name'], cancelled['creator_name']) == names
+
+    db.add(SupplierPayment(supplier=vendor, amount=5, method=EFT, date=seed.WHEN, creator=1))
+    await db.commit()
+    rows = (await client.get(URL, params={'supplier': vendor})).json()['items']
+    assert [(r['facility_name'], r['creator_name']) for r in rows] == [
+        (None, names[1]),
+        names,
+    ]
+
+
 # ── Open POs and their due dates (spec 033, US3) ────────────────────────────────
 
 
