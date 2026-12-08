@@ -516,3 +516,41 @@ async def test_lists_default_to_the_callers_live_orders(client, db, seeded):
     response = await client.get(URL, params={'status': 'approved'})
     body = assert_problem(response, 422, 'status_filter.unsupported')
     assert body['params'] == {'resource': 'purchase_order', 'status': 'approved'}
+
+
+async def test_responses_carry_the_creator_and_updater_names(client, db, seeded):
+    """#370 — on the order itself, whatever route returns it."""
+    from datetime import date
+
+    from app.enums import EntityStatus
+    from app.models.core import Employee
+
+    a, _, pa, _, _ = await _vendors(db)
+    admin = await db.get(Employee, 1)
+    admin_name = f'{admin.first_name} {admin.last_name}'.strip()
+
+    created = (await client.post(URL, json={'supplier': a})).json()
+    assert (created['creator_name'], created['updater_name']) == (admin_name, admin_name)
+    order = created['purchase_order_id']
+    line = await client.post(f'{URL}/{order}/lines', json={'product': pa, 'quantity': '1'})
+    assert line.json()['updater_name'] == admin_name
+
+    luis = Employee(
+        first_name='Luis',
+        last_name='Mora',
+        nickname='luis',
+        gender=1,
+        birthday=date(1990, 1, 1),
+        sales_person=False,
+        status=EntityStatus.ACTIVE,
+        start_job_date=date(2020, 1, 1),
+    )
+    db.add(luis)
+    await db.flush()
+    row = await db.get(PurchaseOrder, order)
+    row.updater = luis.employee_id
+    await db.commit()
+    got = (await client.get(f'{URL}/{order}')).json()
+    assert (got['creator_name'], got['updater_name']) == (admin_name, 'Luis Mora')
+    cancelled = (await client.post(f'{URL}/{order}/cancel')).json()
+    assert cancelled['updater_name'] == admin_name

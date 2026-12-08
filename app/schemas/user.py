@@ -138,6 +138,8 @@ class UserSettingsResponse(BaseModel):
     point_sale_id: int | None
     point_sale_code: str | None = None
     point_sale_name: str | None = None
+    point_sale_warehouse_id: int | None = None
+    point_sale_warehouse_name: str | None = None
     cash_drawer_id: int | None
     cash_drawer_code: str | None = None
     cash_drawer_name: str | None = None
