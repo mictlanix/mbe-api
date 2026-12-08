@@ -631,3 +631,41 @@ async def test_complementary_refuses_a_cancelled_source(client, db, seeded):
     response = await client.post(f'{URL}/{source}/complementary')
     assert response.status_code == 409
     assert 'cancelled' in response.json()['detail']
+
+
+# ── Names (#370) ──────────────────────────────────────────────────────────────
+
+
+async def test_every_receipt_response_carries_the_names(client, db, seeded):
+    """The detail names its warehouse, facility, creator and last editor on every route."""
+    setup = await seed.setup_inventory(db)
+    creator = await db.get(Employee, 1)
+    ana = f'{creator.first_name} {creator.last_name}'.strip()
+    home = (await db.get(Warehouse, 1)).name, (await db.get(Facility, 1)).name
+    names = ('warehouse_name', 'facility_name', 'creator_name', 'updater_name')
+
+    def _names(response) -> tuple:
+        assert response.status_code in (200, 201), response.text
+        return tuple(response.json()[n] for n in names)
+
+    created = await client.post(URL, json={'warehouse': 1})
+    assert _names(created) == (*home, ana, ana)
+    receipt = created.json()['inventory_receipt_id']
+    assert _names(await _add(client, receipt, setup.stockable)) == (*home, ana, ana)
+
+    bea = await seed.act_as_editor(db)
+    moved = await client.put(f'{URL}/{receipt}', json={'warehouse': setup.b.warehouse})
+    assert _names(moved) == ('Almacén W2', 'Sucursal', ana, bea)
+    assert _names(await client.get(f'{URL}/{receipt}')) == ('Almacén W2', 'Sucursal', ana, bea)
+    assert _names(await client.post(f'{URL}/{receipt}/confirm')) == (
+        'Almacén W2',
+        'Sucursal',
+        ana,
+        bea,
+    )
+    assert _names(await client.post(f'{URL}/{receipt}/cancel')) == (
+        'Almacén W2',
+        'Sucursal',
+        ana,
+        bea,
+    )

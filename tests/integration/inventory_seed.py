@@ -11,7 +11,7 @@ cancel reverses every entry with its own type and id (research R3), so seeded st
 like something a document posted.
 """
 
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import NamedTuple
 
@@ -19,6 +19,7 @@ from sqlalchemy import insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.constants import COST_PRICE_LIST_ID
+from app.core.deps import CurrentUser, get_current_user
 from app.enums import (
     CurrencyCode,
     EntityStatus,
@@ -27,7 +28,8 @@ from app.enums import (
     Priority,
     TransactionType,
 )
-from app.models.core import Facility, Label, Warehouse
+from app.main import app as fastapi_app
+from app.models.core import Employee, Facility, Label, Warehouse
 from app.models.inventory import InventoryCount, InventoryCountDetail
 from app.models.product import PriceList, Product, ProductPrice, product_label
 from app.models.purchases import (
@@ -142,6 +144,31 @@ async def setup_inventory(db: AsyncSession) -> Inventory:
         stockable=await product(db, code='INV'),
         non_stockable=await product(db, code='SRV', stockable=False),
     )
+
+
+async def act_as_editor(db: AsyncSession) -> str:
+    """Add employee 2 and make the routes' caller that employee from here on; their name (#370).
+
+    The `client` fixture clears the override at teardown.
+    """
+    db.add(
+        Employee(
+            employee_id=2,
+            first_name='Bea',
+            last_name='Soto',
+            nickname='bea',
+            gender=2,
+            birthday=date(1991, 1, 1),
+            sales_person=False,
+            status=EntityStatus.ACTIVE,
+            start_job_date=date(2021, 1, 1),
+        )
+    )
+    await db.commit()
+    fastapi_app.dependency_overrides[get_current_user] = lambda: CurrentUser(
+        user_id='editor', session_version=1, administrator=True, facility_id=1, employee_id=2
+    )
+    return 'Bea Soto'
 
 
 async def stock(db: AsyncSession, product: int, warehouse: int, qty: str) -> None:
