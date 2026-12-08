@@ -24,6 +24,14 @@ def _clear_overrides() -> Generator[None, None, None]:
     app.dependency_overrides.clear()
 
 
+@pytest.fixture(autouse=True)
+def _no_name_lookup() -> Generator[None, None, None]:
+    """Stub the #370 name lookup: the database here is `None`. Its query count is in
+    tests/unit/test_list_query_counts.py, the names in tests/integration/test_catalog_names.py."""
+    with patch.object(commission_service, 'attach_period_names', AsyncMock()):
+        yield
+
+
 def _auth(*, administrator: bool = True) -> None:
     app.dependency_overrides[get_current_user] = lambda: CurrentUser(
         user_id='tester',
@@ -114,6 +122,7 @@ async def test_a_month_is_read_with_its_lines_and_totals() -> None:
     assert body['totals'] == [
         {
             'salesperson': 17,
+            'salesperson_name': None,
             'label': 1,
             'label_name': 'CONCRETOS',
             'lines': 1,

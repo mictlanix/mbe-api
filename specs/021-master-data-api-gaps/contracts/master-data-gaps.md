@@ -65,6 +65,7 @@ SupplierAgreementUpdate:
 SupplierAgreementResponse:
   supplier_agreement_id: int
   supplier: int
+  supplier_name: str | null
   start: date
   end: date
   comment: str | null

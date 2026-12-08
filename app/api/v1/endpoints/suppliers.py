@@ -92,17 +92,28 @@ async def delete_supplier(
     await supplier_service.delete_supplier(db, supplier)
 
 
-async def _require_supplier(db: AsyncSession, supplier_id: int) -> None:
-    if await supplier_service.get_supplier(db, supplier_id) is None:
+async def _require_supplier(db: AsyncSession, supplier_id: int) -> Supplier:
+    supplier = await supplier_service.get_supplier(db, supplier_id)
+    if supplier is None:
         raise not_found(Supplier, supplier_id)
+    return supplier
 
 
 async def _require_agreement(db: AsyncSession, supplier_id: int, agreement_id: int):
-    await _require_supplier(db, supplier_id)
+    supplier = await _require_supplier(db, supplier_id)
     agreement = await supplier_agreement_service.get_agreement(db, supplier_id, agreement_id)
     if agreement is None:
         raise not_found(SupplierAgreement, agreement_id, detail='Agreement not found')
-    return agreement
+    return supplier, agreement
+
+
+def _agreement_response(
+    supplier: Supplier, agreement: SupplierAgreement
+) -> SupplierAgreementResponse:
+    """The agreement with its supplier's name (#370), from the supplier the route already read."""
+    response = SupplierAgreementResponse.model_validate(agreement)
+    response.supplier_name = supplier.name
+    return response
 
 
 @router.get('/{supplier_id}/agreements', response_model=list[SupplierAgreementResponse])
@@ -111,9 +122,9 @@ async def list_agreements(
     _: CurrentUser = Depends(_READ),
     db: AsyncSession = Depends(get_db),
 ) -> list[SupplierAgreementResponse]:
-    await _require_supplier(db, supplier_id)
+    supplier = await _require_supplier(db, supplier_id)
     agreements = await supplier_agreement_service.list_agreements(db, supplier_id)
-    return [SupplierAgreementResponse.model_validate(a) for a in agreements]
+    return [_agreement_response(supplier, a) for a in agreements]
 
 
 @router.post(
@@ -127,9 +138,9 @@ async def create_agreement(
     _: CurrentUser = Depends(_UPDATE),
     db: AsyncSession = Depends(get_db),
 ) -> SupplierAgreementResponse:
-    await _require_supplier(db, supplier_id)
+    supplier = await _require_supplier(db, supplier_id)
     agreement = await supplier_agreement_service.create_agreement(db, supplier_id, data)
-    return SupplierAgreementResponse.model_validate(agreement)
+    return _agreement_response(supplier, agreement)
 
 
 @router.put(
@@ -143,9 +154,9 @@ async def update_agreement(
     _: CurrentUser = Depends(_UPDATE),
     db: AsyncSession = Depends(get_db),
 ) -> SupplierAgreementResponse:
-    agreement = await _require_agreement(db, supplier_id, supplier_agreement_id)
+    supplier, agreement = await _require_agreement(db, supplier_id, supplier_agreement_id)
     agreement = await supplier_agreement_service.update_agreement(db, agreement, data)
-    return SupplierAgreementResponse.model_validate(agreement)
+    return _agreement_response(supplier, agreement)
 
 
 @router.delete(
@@ -158,5 +169,5 @@ async def delete_agreement(
     _: CurrentUser = Depends(_UPDATE),
     db: AsyncSession = Depends(get_db),
 ) -> None:
-    agreement = await _require_agreement(db, supplier_id, supplier_agreement_id)
+    _, agreement = await _require_agreement(db, supplier_id, supplier_agreement_id)
     await supplier_agreement_service.delete_agreement(db, agreement)

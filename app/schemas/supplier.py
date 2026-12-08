@@ -73,6 +73,8 @@ class SupplierAgreementResponse(BaseModel):
 
     supplier_agreement_id: int
     supplier: int
+    #: The supplier's name, joined from `supplier` (#370). `null` only if the row is gone.
+    supplier_name: str | None = None
     start: date
     end: date
     comment: str | None

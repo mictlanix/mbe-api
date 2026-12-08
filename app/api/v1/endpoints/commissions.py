@@ -66,6 +66,7 @@ async def read_commission_period(
 ) -> CommissionPeriodDetail:
     """A month's lines and totals per agent and label: stored once closed, live while open."""
     view = await commission_service.read_period(db, year, month, salesperson=salesperson)
+    await commission_service.attach_period_names(db, view)
     return CommissionPeriodDetail.model_validate(view)
 
 
@@ -226,6 +227,12 @@ async def delete_commission_agent(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+async def _rate_response(db: AsyncSession, rate) -> CommissionAgentRateResponse:  # noqa: ANN001
+    """The rate with its salesperson's name beside the id (#370)."""
+    await commission_service.attach_rate_names(db, [rate])
+    return CommissionAgentRateResponse.model_validate(rate)
+
+
 @router.get('/agent-rates', response_model=list[CommissionAgentRateResponse])
 async def list_commission_agent_rates(
     salesperson: int | None = Query(None),
@@ -236,6 +243,7 @@ async def list_commission_agent_rates(
     rows = await commission_service.list_agent_rates(
         db, salesperson=salesperson, commission=commission
     )
+    await commission_service.attach_rate_names(db, rows)
     return [CommissionAgentRateResponse.model_validate(r) for r in rows]
 
 
@@ -246,7 +254,7 @@ async def create_commission_agent_rate(
     db: AsyncSession = Depends(get_db),
 ) -> CommissionAgentRateResponse:
     row = await commission_service.create_agent_rate(db, body, current=current)
-    return CommissionAgentRateResponse.model_validate(row)
+    return await _rate_response(db, row)
 
 
 @router.put('/agent-rates/{commission_salesperson_id}', response_model=CommissionAgentRateResponse)
@@ -259,7 +267,7 @@ async def update_commission_agent_rate(
     row = await commission_service.update_agent_rate(
         db, commission_salesperson_id, body, current=current
     )
-    return CommissionAgentRateResponse.model_validate(row)
+    return await _rate_response(db, row)
 
 
 @router.delete('/agent-rates/{commission_salesperson_id}', status_code=204)

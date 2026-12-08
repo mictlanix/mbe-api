@@ -55,7 +55,7 @@ from app.schemas.commission import (
     CommissionParticipationBody,
 )
 from app.services import commission_rules as rules
-from app.services import incidences
+from app.services import fk_expansion, incidences
 from app.services.references import assert_not_referenced
 
 CENTS = Decimal('0.01')
@@ -697,6 +697,32 @@ async def read_period(
     )
 
 
+#: The salesperson ids a commission line carries, each named beside it (#370).
+_LINE_SALESPEOPLE = ('salesperson', 'order_salesperson', 'customer_salesperson')
+
+
+async def attach_period_names(db: AsyncSession, view: PeriodView) -> None:
+    """Every salesperson's name beside its id, on the lines and the totals: one query (#370).
+
+    A total's salesperson is one of its lines', so the lines' ids cover the totals too.
+    """
+    employees = await fk_expansion.batch_fetch(
+        db,
+        Employee,
+        Employee.employee_id,
+        (getattr(line, key) for line in view.lines for key in _LINE_SALESPEOPLE),
+    )
+    for line in view.lines:
+        for key in _LINE_SALESPEOPLE:
+            line.__dict__[f'{key}_name'] = fk_expansion.employee_name(
+                employees.get(getattr(line, key))
+            )
+    for total in view.totals:
+        total.__dict__['salesperson_name'] = fk_expansion.employee_name(
+            employees.get(total.salesperson)
+        )
+
+
 # ── Settings ──────────────────────────────────────────────────────────────────
 
 
@@ -900,6 +926,15 @@ async def list_agent_rates(
     if commission is not None:
         query = query.where(CommissionSalesperson.commission == commission)
     return (await db.execute(query)).scalars().all()
+
+
+async def attach_rate_names(db: AsyncSession, rates: Sequence[CommissionSalesperson]) -> None:
+    """Each rate's salesperson name beside its id, one query for the list (#370)."""
+    await fk_expansion.attach_names(
+        db,
+        rates,
+        {'salesperson_name': ('salesperson', Employee.employee_id, fk_expansion.employee_name)},
+    )
 
 
 async def create_agent_rate(

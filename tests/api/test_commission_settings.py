@@ -37,6 +37,14 @@ def _clear_overrides() -> Generator[None, None, None]:
     app.dependency_overrides.clear()
 
 
+@pytest.fixture(autouse=True)
+def _no_name_lookup() -> Generator[None, None, None]:
+    """Stub the #370 name lookup: the database here is `None`. Its query count is in
+    tests/unit/test_list_query_counts.py, the names in tests/integration/test_catalog_names.py."""
+    with patch.object(commission_service, 'attach_rate_names', AsyncMock()):
+        yield
+
+
 def _auth() -> None:
     app.dependency_overrides[get_current_user] = lambda: CURRENT
 
