@@ -16,7 +16,7 @@ from sqlalchemy import func, insert, select, update
 
 from app.core.deps import CurrentUser
 from app.enums import AccessRight, CurrencyCode, EntityStatus, TransactionType
-from app.models.core import Employee
+from app.models.core import Employee, Facility, Warehouse
 from app.models.inventory import InventoryCount, InventoryCountDetail, LotSerialTracking
 from app.models.product import Product
 from app.models.user import AccessPrivilege
@@ -939,3 +939,47 @@ async def test_a_failure_in_the_middle_of_posting_rolls_everything_back(client, 
     response = await _confirm(client, count)
     assert response.status_code == 200, response.text[:500]
     assert len(await _entries(db, count)) == 3_000
+
+
+# ── Names (#368, #370) ────────────────────────────────────────────────────────
+
+
+async def test_list_rows_and_every_count_response_carry_the_names(client, db, seeded):
+    """#368 — the list row names its warehouse, facility and creator; #370 — the detail on every
+    route also names the last editor, and a `/line-changes` write names the updater."""
+    setup = await seed.setup_inventory(db)
+    await seed.stock(db, setup.stockable, 1, '5')
+    creator = await db.get(Employee, 1)
+    ana = f'{creator.first_name} {creator.last_name}'.strip()
+    home = (await db.get(Warehouse, 1)).name, (await db.get(Facility, 1)).name
+    names = ('warehouse_name', 'facility_name', 'creator_name', 'updater_name')
+
+    def _names(response) -> tuple:
+        assert response.status_code in (200, 201), response.text
+        return tuple(response.json()[n] for n in names)
+
+    at_b = await _draft(client, warehouse=setup.b.warehouse)
+    created = await client.post(URL, json={'warehouse': 1})
+    assert _names(created) == (*home, ana, ana)
+    count = created.json()['inventory_count_id']
+
+    rows = (await client.get(URL)).json()['items']
+    assert [
+        (r['inventory_count_id'], r['warehouse_name'], r['facility_name'], r['creator_name'])
+        for r in rows
+    ] == [(count, *home, ana), (at_b, 'Almacén W2', 'Sucursal', ana)]
+
+    bea = await seed.act_as_editor(db)
+    changed = await client.put(
+        f'{URL}/{count}/line-changes', json={'lines': [{'product': setup.stockable, 'quantity': 2}]}
+    )
+    assert changed.status_code == 200, changed.text
+    assert changed.json()['updater_name'] == bea
+    assert _names(await _set(client, count, [{'product': setup.stockable, 'quantity': 3}])) == (
+        *home,
+        ana,
+        bea,
+    )
+    assert _names(await client.get(f'{URL}/{count}')) == (*home, ana, bea)
+    assert _names(await _confirm(client, count)) == (*home, ana, bea)
+    assert _names(await client.post(f'{URL}/{at_b}/cancel')) == ('Almacén W2', 'Sucursal', ana, bea)

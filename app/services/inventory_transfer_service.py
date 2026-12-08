@@ -161,8 +161,9 @@ def attach_status(transfer: Any) -> Any:
 
 
 async def attach_derived(db: AsyncSession, transfer: InventoryTransfer) -> InventoryTransfer:
-    """The status, and the lines with what each has received and still owes."""
+    """The status, the names (#370), and the lines with what each has received and still owes."""
     attach_status(transfer)
+    await inv.attach_names(db, TRANSFER, [transfer])
     lines = []
     for line in await inv._lines(db, TRANSFER, transfer.inventory_transfer_id):
         received, outstanding = transfer_line_figures(

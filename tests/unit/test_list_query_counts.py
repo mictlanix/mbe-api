@@ -513,12 +513,15 @@ class TestPurchaseOrderReceipts:
 
 
 class TestInventoryDocumentNames:
-    """#327-#329 — warehouse, facility and creator names: one query each for the whole page."""
+    """#327-#329, #368, #370 — warehouse, facility, creator and updater names: one query each
+    for the whole page."""
 
     @staticmethod
     def _transfers(size: int) -> list[SimpleNamespace]:
         return [
-            SimpleNamespace(facility=1, warehouse=1, warehouse_to=i, creator=i)
+            SimpleNamespace(
+                facility=1, warehouse=1, warehouse_to=i, creator=i, updater=size + 1 - i
+            )
             for i in range(1, size + 1)
         ]
 
@@ -528,6 +531,20 @@ class TestInventoryDocumentNames:
         db = _db(_rows([]), _rows([]), _rows([]))
 
         await inv.attach_names(db, inv.TRANSFER, self._transfers(size))
+
+        assert db.execute.await_count == 3
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('size', PAGE_SIZES)
+    async def test_counts_take_three_queries_regardless_of_page_size(self, size: int) -> None:
+        """#368 — the count list rows, and #370's single count, share one employee query."""
+        counts = [
+            SimpleNamespace(facility=1, warehouse=i, creator=i, updater=i + 1)
+            for i in range(1, size + 1)
+        ]
+        db = _db(_rows([]), _rows([]), _rows([]))
+
+        await inv.attach_names(db, inv.COUNT, counts)
 
         assert db.execute.await_count == 3
 
@@ -549,10 +566,16 @@ class TestInventoryDocumentNames:
 
         await inv.attach_names(db, inv.TRANSFER, documents)
 
-        names = ('warehouse_name', 'warehouse_to_name', 'facility_name', 'creator_name')
+        names = (
+            'warehouse_name',
+            'warehouse_to_name',
+            'facility_name',
+            'creator_name',
+            'updater_name',
+        )
         assert [tuple(d.__dict__[n] for n in names) for d in documents] == [
-            ('Almacén', 'Almacén', 'Matriz', 'Ana Ruiz'),
-            ('Almacén', None, 'Matriz', None),
+            ('Almacén', 'Almacén', 'Matriz', 'Ana Ruiz', None),
+            ('Almacén', None, 'Matriz', None, 'Ana Ruiz'),
         ]
 
 

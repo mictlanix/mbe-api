@@ -145,6 +145,11 @@ class InventoryReceiptResponse(BaseModel):
     updater: int
     creation_time: LocalDateTime
     modification_time: LocalDateTime
+    #: Joined names, null when the row is gone (#370).
+    warehouse_name: str | None = None
+    facility_name: str | None = None
+    creator_name: str | None = None
+    updater_name: str | None = None
     lines: list[InventoryReceiptLineResponse] = []
     warnings: list[WarningPart] = []
 
@@ -193,6 +198,11 @@ class InventoryIssueResponse(BaseModel):
     updater: int
     creation_time: LocalDateTime
     modification_time: LocalDateTime
+    #: Joined names, null when the row is gone (#370).
+    warehouse_name: str | None = None
+    facility_name: str | None = None
+    creator_name: str | None = None
+    updater_name: str | None = None
     lines: list[InventoryIssueLineResponse] = []
 
 
@@ -243,6 +253,12 @@ class InventoryTransferResponse(BaseModel):
     updater: int
     creation_time: LocalDateTime
     modification_time: LocalDateTime
+    #: Joined names, null when the row is gone (#370).
+    warehouse_name: str | None = None
+    warehouse_to_name: str | None = None
+    facility_name: str | None = None
+    creator_name: str | None = None
+    updater_name: str | None = None
     lines: list[InventoryTransferLineResponse] = []
 
 
@@ -360,6 +376,11 @@ class InventoryCountResponse(BaseModel):
     updater: int
     creation_time: LocalDateTime
     modification_time: LocalDateTime
+    #: Joined names, null when the row is gone (#370).
+    warehouse_name: str | None = None
+    facility_name: str | None = None
+    creator_name: str | None = None
+    updater_name: str | None = None
     lines: list[InventoryCountLineResponse] = []
 
 
@@ -375,6 +396,8 @@ class InventoryCountLinesChanged(BaseModel):
     status: DocumentStatus
     updater: int
     modification_time: LocalDateTime
+    #: The updater's name, null when the row is gone (#370).
+    updater_name: str | None = None
     #: Lines on the count after the write, counted, not loaded (#333).
     line_count: int
     #: The lines this request set, oldest first; empty for a removal (#333).
@@ -415,6 +438,10 @@ class InventoryCountSummary(BaseModel):
     status: DocumentStatus
     creator: int
     creation_time: LocalDateTime
+    #: Joined names for the list row, null when the row is gone (#368).
+    warehouse_name: str | None = None
+    facility_name: str | None = None
+    creator_name: str | None = None
 
 
 # ── Stock (spec 030, R5) ──────────────────────────────────────────────────────

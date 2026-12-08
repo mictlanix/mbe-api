@@ -191,3 +191,28 @@ async def test_list_rows_carry_warehouse_facility_and_creator_names(client, db, 
         (i['inventory_issue_id'], i['warehouse_name'], i['facility_name'], i['creator_name'])
         for i in items
     ] == [(at_a, *home, name), (at_b, 'Almacén W2', 'Sucursal', name)]
+
+
+async def test_every_issue_response_carries_the_names(client, db, seeded):
+    """#370 — the detail names its warehouse, facility, creator and last editor on every route."""
+    setup = await seed.setup_inventory(db)
+    await seed.stock(db, setup.stockable, 1, '10')
+    creator = await db.get(Employee, 1)
+    ana = f'{creator.first_name} {creator.last_name}'.strip()
+    home = (await db.get(Warehouse, 1)).name, (await db.get(Facility, 1)).name
+    names = ('warehouse_name', 'facility_name', 'creator_name', 'updater_name')
+
+    def _names(response) -> tuple:
+        assert response.status_code in (200, 201), response.text
+        return tuple(response.json()[n] for n in names)
+
+    created = await client.post(URL, json={'warehouse': 1})
+    assert _names(created) == (*home, ana, ana)
+    issue = created.json()['inventory_issue_id']
+
+    bea = await seed.act_as_editor(db)
+    assert _names(await _add(client, issue, setup.stockable)) == (*home, ana, bea)
+    assert _names(await client.put(f'{URL}/{issue}', json={'comment': 'c'})) == (*home, ana, bea)
+    assert _names(await client.get(f'{URL}/{issue}')) == (*home, ana, bea)
+    assert _names(await client.post(f'{URL}/{issue}/confirm')) == (*home, ana, bea)
+    assert _names(await client.post(f'{URL}/{issue}/cancel')) == (*home, ana, bea)
