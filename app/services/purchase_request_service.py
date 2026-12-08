@@ -24,7 +24,7 @@ from app.core.deps import CurrentUser
 from app.core.error_codes import ErrorCode
 from app.core.errors import DomainError, not_found
 from app.enums import SourceType
-from app.models.core import Warehouse
+from app.models.core import Employee, Facility, Warehouse
 from app.models.incidence import Incidence
 from app.models.product import Product
 from app.models.purchases import (
@@ -45,6 +45,7 @@ from app.schemas.sales_order import derive_status
 from app.services import incidences, warehouse_service
 from app.services import inventory_documents as inv
 from app.services.delivery_itinerary_service import _pos_warehouse
+from app.services.fk_expansion import batch_fetch, employee_name
 
 #: The `content` of a rejection's incidence, which tells it from other source-4 entries (#352).
 REJECTION_CONTEXT = 'Purchase request rejected'
@@ -710,18 +711,15 @@ async def cancel(db: AsyncSession, request_id: int, *, current: CurrentUser) -> 
 
 
 async def _summaries(db: AsyncSession, requests: Sequence[PurchaseRequest]) -> None:
-    """`status`, `facility` and `line_count` on each request, with two grouped reads."""
+    """`status`, `facility`, `line_count`, the last rejection and the names, with grouped reads.
+
+    One query per kind of name (#370): warehouses, facilities, and the creator, updater and
+    rejecting employees together. A name is null when its row is gone.
+    """
     if not requests:
         return
-    warehouses = {request.warehouse for request in requests}
-    facilities = dict(
-        (
-            await db.execute(
-                select(Warehouse.warehouse_id, Warehouse.facility).where(
-                    Warehouse.warehouse_id.in_(warehouses)
-                )
-            )
-        ).all()
+    warehouses = await batch_fetch(
+        db, Warehouse, Warehouse.warehouse_id, (request.warehouse for request in requests)
     )
     counts = dict(
         (
@@ -736,11 +734,33 @@ async def _summaries(db: AsyncSession, requests: Sequence[PurchaseRequest]) -> N
             )
         ).all()
     )
-    for request in requests:
-        request.__dict__['status'] = _status_of(request)
-        request.__dict__['facility'] = facilities.get(request.warehouse)
-        request.__dict__['line_count'] = counts.get(request.purchase_request_id, 0)
     await attach_last_rejections(db, requests)
+    facilities = await batch_fetch(
+        db, Facility, Facility.facility_id, (w.facility for w in warehouses.values())
+    )
+    employees = await batch_fetch(
+        db,
+        Employee,
+        Employee.employee_id,
+        (
+            employee
+            for request in requests
+            for employee in (request.creator, request.updater, request.__dict__['rejected_by'])
+        ),
+    )
+    for request in requests:
+        warehouse = warehouses.get(request.warehouse)
+        facility = facilities.get(warehouse.facility) if warehouse else None
+        request.__dict__.update(
+            status=_status_of(request),
+            facility=warehouse.facility if warehouse else None,
+            line_count=counts.get(request.purchase_request_id, 0),
+            warehouse_name=warehouse.name if warehouse else None,
+            facility_name=facility.name if facility else None,
+            creator_name=employee_name(employees.get(request.creator)),
+            updater_name=employee_name(employees.get(request.updater)),
+            rejected_by_name=employee_name(employees.get(request.__dict__['rejected_by'])),
+        )
 
 
 async def attach_last_rejections(db: AsyncSession, requests: Sequence[PurchaseRequest]) -> None:

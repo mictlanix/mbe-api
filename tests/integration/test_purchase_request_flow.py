@@ -635,3 +635,54 @@ async def test_a_warehouse_that_changed_facility_is_a_retry(client, db, seeded, 
 
 async def _no_facilities(_db):  # noqa: ANN001, ANN202
     return {}
+
+
+# ── Names (#370) ──────────────────────────────────────────────────────────────
+
+
+async def test_responses_and_list_rows_carry_the_names(client, db, seeded):
+    """#370 — the warehouse, facility and employee names, whatever route returns the request."""
+    from app.models.core import Employee, Facility, Warehouse
+
+    setup = await seed.setup_inventory(db)
+    admin = await db.get(Employee, 1)
+    admin_name = f'{admin.first_name} {admin.last_name}'.strip()
+    names = ('warehouse_name', 'facility_name', 'creator_name', 'updater_name', 'rejected_by_name')
+
+    created = await client.post(URL, json={'warehouse': setup.b.warehouse})
+    assert tuple(created.json()[n] for n in names) == (
+        'Almacén W2',
+        'Sucursal',
+        admin_name,
+        admin_name,
+        None,
+    )
+    request = created.json()['purchase_request_id']
+    line = await _add(client, request, 1, quantity='1')
+    assert line.json()['warehouse_name'] == 'Almacén W2'
+    assert (await client.post(f'{URL}/{request}/submit')).json()['facility_name'] == 'Sucursal'
+    rejected = await client.post(f'{URL}/{request}/reject', json={'reason': 'No'})
+    assert rejected.json()['rejected_by_name'] == admin_name
+
+    # Another updater: the get and the list row both name them.
+    row = await db.get(PurchaseRequest, request)
+    row.updater = await _employee(db)
+    await db.commit()
+    got = (await client.get(f'{URL}/{request}')).json()
+    assert (got['updater_name'], got['creator_name']) == ('Luis Mora', admin_name)
+    (listed,) = (await client.get(URL, params={'all': 'true'})).json()['items']
+    assert tuple(listed[n] for n in names) == (
+        'Almacén W2',
+        'Sucursal',
+        admin_name,
+        'Luis Mora',
+        admin_name,
+    )
+
+    home = await _submitted(client, 1)
+    queued = (await client.get(f'{URL}/approval-queue')).json()['items']
+    (queued_row,) = [i for i in queued if i['purchase_request_id'] == home]
+    assert (queued_row['warehouse_name'], queued_row['facility_name']) == (
+        (await db.get(Warehouse, 1)).name,
+        (await db.get(Facility, 1)).name,
+    )

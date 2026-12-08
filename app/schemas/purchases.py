@@ -120,6 +120,12 @@ class PurchaseRequestSummary(BaseModel):
     rejection_reason: str | None = None
     rejected_by: int | None = None
     rejection_time: LocalDateTime | None = None
+    #: Joined names, null when the row is gone (#370).
+    warehouse_name: str | None = None
+    facility_name: str | None = None
+    creator_name: str | None = None
+    updater_name: str | None = None
+    rejected_by_name: str | None = None
 
 
 class PurchaseRequestLine(BaseModel):
@@ -266,6 +272,9 @@ class PurchaseOrderSummary(BaseModel):
 
 
 class PurchaseOrderResponse(PurchaseOrderSummary):
+    #: Joined names, null when the row is gone (#370).
+    creator_name: str | None = None
+    updater_name: str | None = None
     lines: list[PurchaseOrderLine] = []
     warnings: list[WarningPart] = []
     skipped: list[SkippedLine] = []
