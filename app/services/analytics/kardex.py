@@ -94,10 +94,14 @@ async def read(
         opening + skipped, entries, kardex_service.resolve(entries, documents)
     )
     unit_cost = (await balances.costs(db, [request.product])).get(request.product) if cost else None
+    # The name beside the id (#370). After `check` in the same session the identity map answers
+    # without a query; otherwise it costs one.
+    warehouse = await db.get(Warehouse, request.warehouse)
     return AnalyticsKardexResponse(
         as_of=local_now(),
         product=request.product,
         warehouse=request.warehouse,
+        warehouse_name=None if warehouse is None else warehouse.name,
         start=request.start,
         end=request.end,
         opening=opening,

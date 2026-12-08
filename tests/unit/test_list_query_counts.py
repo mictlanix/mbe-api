@@ -998,3 +998,76 @@ class TestSalesDocumentNames:
         )
 
         assert db.execute.await_count == 2
+
+
+class TestCatalogNames:
+    """#370 — the names beside a catalog response's ids: one query for a whole page or period
+    view, never one per row, and none where the route has already read the named row."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('size', PAGE_SIZES)
+    async def test_a_commission_period_costs_one_query(self, size: int) -> None:
+        from app.services import commission_service
+
+        # Employee 2 has no row left.
+        lines = [
+            SimpleNamespace(salesperson=1 + i % 2, order_salesperson=1, customer_salesperson=2)
+            for i in range(size)
+        ]
+        totals = [SimpleNamespace(salesperson=1), SimpleNamespace(salesperson=2)]
+        ana = SimpleNamespace(employee_id=1, first_name='Ana', last_name='Ruiz')
+        db = _db(_rows([ana]))
+
+        await commission_service.attach_period_names(
+            db, SimpleNamespace(lines=lines, totals=totals)
+        )
+
+        assert db.execute.await_count == 1
+        assert [line.salesperson_name for line in lines] == [
+            None if i % 2 else 'Ana Ruiz' for i in range(size)
+        ]
+        assert {line.order_salesperson_name for line in lines} == {'Ana Ruiz'}
+        assert {line.customer_salesperson_name for line in lines} == {None}
+        assert [t.salesperson_name for t in totals] == ['Ana Ruiz', None]
+
+    @pytest.mark.asyncio
+    async def test_an_empty_commission_period_costs_no_query(self) -> None:
+        from app.services import commission_service
+
+        db = _db()
+
+        await commission_service.attach_period_names(db, SimpleNamespace(lines=[], totals=[]))
+
+        assert db.execute.await_count == 0
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('size', PAGE_SIZES)
+    async def test_a_list_of_agent_rates_costs_one_query(self, size: int) -> None:
+        from app.services import commission_service
+
+        db = _db(_rows([]))
+
+        await commission_service.attach_rate_names(
+            db, [SimpleNamespace(salesperson=i) for i in range(size)]
+        )
+
+        assert db.execute.await_count == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('size', PAGE_SIZES)
+    async def test_a_supplier_names_its_agreements_without_a_query(self, size: int) -> None:
+        from unittest.mock import patch
+
+        from app.services import supplier_service
+
+        supplier = SimpleNamespace(supplier_id=1, name='Proveedora')
+        agreements = [SimpleNamespace(supplier=1) for _ in range(size)]
+        db = _db()
+
+        with patch.object(
+            supplier_service, '_get_links', AsyncMock(return_value=([], [], [], agreements))
+        ):
+            await supplier_service._attach_links(db, supplier, frozenset())
+
+        assert db.execute.await_count == 0
+        assert {a.supplier_name for a in agreements} == ({'Proveedora'} if size else set())

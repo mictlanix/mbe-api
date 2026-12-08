@@ -692,6 +692,8 @@ class AnalyticsKardexResponse(BaseModel):
     as_of: LocalDateTime
     product: int
     warehouse: int
+    #: The warehouse's name, joined from `warehouse` (#370). `null` only if the row is gone.
+    warehouse_name: str | None = None
     start: date
     end: date
     opening: Decimal = Field(description='The balance before start.')

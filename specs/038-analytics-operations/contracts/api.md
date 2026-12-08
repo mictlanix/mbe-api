@@ -248,6 +248,7 @@ AnalyticsKardexResponse:
   as_of: datetime
   product: int
   warehouse: int
+  warehouse_name: str | None
   start: date
   end: date
   opening: Decimal

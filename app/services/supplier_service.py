@@ -127,6 +127,9 @@ async def _attach_links(
     supplier.__dict__['contacts'] = contacts
     supplier.__dict__['bank_accounts'] = bank_accounts
     supplier.__dict__['agreements'] = agreements
+    for agreement in agreements:
+        # Every agreement is this supplier's: its name needs no query (#370).
+        agreement.__dict__['supplier_name'] = supplier.name
 
 
 async def _set_links(

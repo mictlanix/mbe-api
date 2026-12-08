@@ -29,8 +29,17 @@ class CommissionLineResponse(BaseModel):
     label_name: str | None
     label_rate: Decimal
     salesperson: int
+    #: The salesperson's first and last name, as every `creator_name` (#370). `null` only if the
+    #: employee row is gone.
+    salesperson_name: str | None = None
     order_salesperson: int
+    #: The order's salesperson's first and last name, as every `creator_name` (#370). `null`
+    #: only if the employee row is gone.
+    order_salesperson_name: str | None = None
     customer_salesperson: int
+    #: The customer's salesperson's first and last name, as every `creator_name` (#370).
+    #: `null` only if the employee row is gone.
+    customer_salesperson_name: str | None = None
     participation: int
     participation_name: str
     participation_rate: Decimal
@@ -54,6 +63,9 @@ class CommissionTotalResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     salesperson: int
+    #: The salesperson's first and last name, as every `creator_name` (#370). `null` only if the
+    #: employee row is gone.
+    salesperson_name: str | None = None
     label: int | None
     label_name: str | None
     lines: int
@@ -163,6 +175,9 @@ class CommissionAgentRateResponse(BaseModel):
 
     commission_salesperson_id: int
     salesperson: int
+    #: The salesperson's first and last name, as every `creator_name` (#370). `null` only if the
+    #: employee row is gone.
+    salesperson_name: str | None = None
     commission: int
     commission_participation: int
     participation_rate: Decimal
