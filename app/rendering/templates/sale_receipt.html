@@ -3,8 +3,8 @@ Views/Shared/MiniPrinterCancellationStamp.cshtml (#230).
 Context: print_contexts.sale_ticket_context.
 
 Legacy placed the stamp at `top: 200px` of the page, which lies below a short ticket that is cut to
-its content. Here it sits at the top of a `position: relative` wrapper around the lines, so it always
-overlays the order and never reaches past #ticket-end. -#}
+its content. Here it is a bordered banner in the flow above the lines: an overlay with white
+backgrounds hid the lines it crossed, and a thermal printer can't print translucency (#366). -#}
 {% extends "_ticket_layout.html" %}
 {% block main %}
 <div class="display-label text-left">
@@ -30,12 +30,12 @@ overlays the order and never reaches past #ticket-end. -#}
 	{{ due_date }}
 </div>
 {% endif %}
-<div style="position: relative;">
+<div>
 	{% if cancelled %}
-	<div id="cancellation_stamp" style="position: absolute; top: 0; left: 0; width: 100%; text-align: center; transform: rotate(-35deg);">
-		<span style="font-size: 3.2em; font-weight: bold; display: block; background-color: white; padding-bottom: 2px;">Cancelado</span>
-		<span style="display: block; background-color: white; margin-top: 0; font-size: 0.9em;">{{ cancelled_at }}</span>
-		<span style="display: block; background-color: white; font-size: 0.9em;">{{ sales_order_id }}</span>
+	<div id="cancellation_stamp" style="border: 2px solid black; text-align: center; margin: 2px 0 4px; padding: 2px;">
+		<span style="font-size: 3.2em; font-weight: bold; display: block;">Cancelado</span>
+		<span style="display: block; font-size: 0.9em;">{{ cancelled_at }}</span>
+		<span style="display: block; font-size: 0.9em;">{{ sales_order_id }}</span>
 	</div>
 	{% endif %}
 	<table>
