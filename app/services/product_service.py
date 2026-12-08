@@ -1,7 +1,7 @@
 from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy import Row, Select, delete, func, insert, or_, select, text
+from sqlalchemy import Row, Select, case, delete, func, insert, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
@@ -142,6 +142,17 @@ async def list_products(
         supplier=supplier,
         missing_price_list=missing_price_list,
     )
+
+    term = (search or '').strip()
+    if term:
+        # An exact code, then an exact barcode, ahead of substring matches: a short code such as
+        # `1259` is otherwise lost among products holding it inside a barcode or name (#367).
+        # The id breaks ties so pages stay stable under the sort.
+        base = base.order_by(
+            case((func.lower(func.trim(Product.code)) == term.lower(), 0), else_=1),
+            case((Product.bar_code == term, 0), else_=1),
+            Product.product_id,
+        )
 
     total: int = (await db.execute(count_q)).scalar_one()
     products = (await db.execute(base.offset(skip).limit(limit))).scalars().all()

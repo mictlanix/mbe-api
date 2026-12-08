@@ -272,6 +272,7 @@ async def attach_changed(
     """Status, only the lines a write set, and the count's line total by `COUNT`, without loading
     the other lines (#333). Only a draft takes line writes, so the lines are blind (R4)."""
     inv.attach_status(count)
+    await inv.attach_names(db, inv.COUNT, [count])
     for line in lines:
         set_committed_value(line, 'quantity_on_hand', None)
         set_committed_value(line, 'difference', None)

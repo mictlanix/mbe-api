@@ -3,7 +3,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
 from app.enums import EntityStatus
-from app.models.core import CashDrawer, Facility, PointSale
+from app.models.core import CashDrawer, Facility, PointSale, Warehouse
 
 
 class User(Base):
@@ -170,6 +170,16 @@ class UserSettings(Base):
     facility: Mapped['Facility'] = relationship(lazy='joined')
     point_sale: Mapped['PointSale | None'] = relationship(lazy='joined')
     cash_drawer: Mapped['CashDrawer | None'] = relationship(lazy='joined')
+    # The point of sale's warehouse, joined through point_sale in the same query, so a clerk
+    # without PointsOfSale (9) read still learns it (#369). PointSale.warehouse is a bare column.
+    point_sale_warehouse: Mapped['Warehouse | None'] = relationship(
+        secondary='point_sale',
+        primaryjoin='UserSettings.point_sale_id == PointSale.point_sale_id',
+        secondaryjoin='PointSale.warehouse == Warehouse.warehouse_id',
+        lazy='joined',
+        viewonly=True,
+        uselist=False,
+    )
 
     @property
     def facility_code(self) -> str | None:
@@ -186,6 +196,14 @@ class UserSettings(Base):
     @property
     def point_sale_name(self) -> str | None:
         return self.point_sale.name if self.point_sale else None
+
+    @property
+    def point_sale_warehouse_id(self) -> int | None:
+        return self.point_sale_warehouse.warehouse_id if self.point_sale_warehouse else None
+
+    @property
+    def point_sale_warehouse_name(self) -> str | None:
+        return self.point_sale_warehouse.name if self.point_sale_warehouse else None
 
     @property
     def cash_drawer_code(self) -> str | None:

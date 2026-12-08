@@ -744,8 +744,9 @@ def attach_status(document: Any) -> Any:
 
 
 async def attach(db: AsyncSession, kind: Kind, document: Any) -> Any:
-    """The document's `status` and its `lines`, oldest first, for the response."""
+    """The document's `status`, its names (#370) and its `lines`, oldest first, for the response."""
     attach_status(document)
+    await attach_names(db, kind, [document])
     document.__dict__['lines'] = await _lines(db, kind, getattr(document, kind.id_attr))
     return document
 
@@ -828,7 +829,8 @@ async def list_documents(
 
 
 async def attach_names(db: AsyncSession, kind: Kind, documents: Sequence[Any]) -> None:
-    """The warehouse, facility and creator names of a list page, one query per kind (#327-#329).
+    """The warehouse, facility, creator and updater names of a list page or a single document,
+    one query per kind (#327-#329, #368, #370).
 
     Written to `__dict__` under `*_name` keys: there are no such columns, and the instances may be
     shared through the identity map. A name is null when its row is gone.
@@ -844,11 +846,17 @@ async def attach_names(db: AsyncSession, kind: Kind, documents: Sequence[Any]) -
     facilities = await batch_fetch(
         db, Facility, Facility.facility_id, (d.facility for d in documents)
     )
-    creators = await batch_fetch(db, Employee, Employee.employee_id, (d.creator for d in documents))
+    employees = await batch_fetch(
+        db,
+        Employee,
+        Employee.employee_id,
+        (employee for d in documents for employee in (d.creator, d.updater)),
+    )
     for document in documents:
         for attr in kind.warehouses:
             warehouse = warehouses.get(getattr(document, attr))
             document.__dict__[f'{attr}_name'] = warehouse.name if warehouse else None
         facility = facilities.get(document.facility)
         document.__dict__['facility_name'] = facility.name if facility else None
-        document.__dict__['creator_name'] = employee_name(creators.get(document.creator))
+        document.__dict__['creator_name'] = employee_name(employees.get(document.creator))
+        document.__dict__['updater_name'] = employee_name(employees.get(document.updater))

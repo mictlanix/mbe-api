@@ -50,6 +50,7 @@ async def list_inventory_counts(
     items, total = await inventory_count_service.list_counts(
         db, current=current, status=count_status, warehouse=warehouse, skip=skip, limit=limit
     )
+    await inv.attach_names(db, inv.COUNT, items)
     return ListResponse(
         items=[InventoryCountSummary.model_validate(inv.attach_status(c)) for c in items],
         total=total,

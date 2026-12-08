@@ -7,7 +7,7 @@ sales_order, comment), payments (order, amount, method), to_collect or None, lin
 qr) or None, cancelled, cancelled_at.
 
 _ticket_layout.html prints only the RFC, so the taxpayer name is printed here, as the current
-system does. The cancelled stamp is sale_receipt.html's, over the lines. -#}
+system does. The cancelled stamp is sale_receipt.html's, a banner above the lines (#366). -#}
 {% extends "_ticket_layout.html" %}
 {% block main %}
 {% if header.taxpayer_name %}<h3 class="text-center">{{ header.taxpayer_name }}</h3>{% endif %}
@@ -38,12 +38,12 @@ system does. The cancelled stamp is sale_receipt.html's, over the lines. -#}
 {% if comment %}
 <div class="display-label"><b>{{ comment }}</b></div>
 {% endif %}
-<div style="position: relative;">
+<div>
 	{% if cancelled %}
-	<div id="cancellation_stamp" style="position: absolute; top: 0; left: 0; width: 100%; text-align: center; transform: rotate(-35deg);">
-		<span style="font-size: 3.2em; font-weight: bold; display: block; background-color: white; padding-bottom: 2px;">CANCELADA</span>
-		<span style="display: block; background-color: white; margin-top: 0; font-size: 0.9em;">{{ cancelled_at }}</span>
-		<span style="display: block; background-color: white; font-size: 0.9em;">{{ order_id }}</span>
+	<div id="cancellation_stamp" style="border: 2px solid black; text-align: center; margin: 2px 0 4px; padding: 2px;">
+		<span style="font-size: 3.2em; font-weight: bold; display: block;">CANCELADA</span>
+		<span style="display: block; font-size: 0.9em;">{{ cancelled_at }}</span>
+		<span style="display: block; font-size: 0.9em;">{{ order_id }}</span>
 	</div>
 	{% endif %}
 	<table>
