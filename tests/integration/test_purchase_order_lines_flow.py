@@ -554,3 +554,21 @@ async def test_responses_carry_the_creator_and_updater_names(client, db, seeded)
     assert (got['creator_name'], got['updater_name']) == (admin_name, 'Luis Mora')
     cancelled = (await client.post(f'{URL}/{order}/cancel')).json()
     assert cancelled['updater_name'] == admin_name
+
+
+async def test_hand_lines_carry_their_warehouse_name(client, db, seeded):
+    """#378 — the line's warehouse is named on the line routes, and follows a warehouse change."""
+    from app.models.core import Warehouse
+
+    a, _, pa, _, _ = await _vendors(db)
+    setup = await seed.setup_inventory(db)
+    home = (await db.get(Warehouse, 1)).name
+    order = await _order(client, a)
+    added = await client.post(f'{URL}/{order}/lines', json={'product': pa, 'quantity': '1'})
+    (line,) = added.json()['lines']
+    assert line['warehouse_name'] == home
+    moved = await client.put(
+        f'{URL}/{order}/lines/{line["purchase_order_detail_id"]}',
+        json={'warehouse': setup.b.warehouse},
+    )
+    assert [ln['warehouse_name'] for ln in moved.json()['lines']] == ['Almacén W2']

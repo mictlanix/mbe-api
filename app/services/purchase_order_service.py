@@ -27,7 +27,7 @@ from app.core.deps import CurrentUser
 from app.core.error_codes import ErrorCode
 from app.core.errors import DomainError, not_found
 from app.enums import CurrencyCode, SourceType
-from app.models.core import Employee, Warehouse
+from app.models.core import Employee, Facility, Warehouse
 from app.models.inventory import InventoryReceipt, InventoryReceiptDetail
 from app.models.product import Product, ProductPrice
 from app.models.purchases import (
@@ -1104,8 +1104,36 @@ async def attach(db: AsyncSession, order: PurchaseOrder) -> PurchaseOrder:
             quantity_received=received,
             quantity_pending=pending,
         )
+    await attach_place_names(db, lines, order.__dict__['receipts'])
     order.__dict__['lines'] = lines
     return order
+
+
+async def attach_place_names(
+    db: AsyncSession, lines: Sequence[PurchaseOrderDetail], receipts: Sequence[dict[str, Any]]
+) -> None:
+    """`warehouse_name` on the lines and receipts, `facility_name` on the receipts (#378).
+
+    One warehouse query for both and one facility query; none when there are no ids. A name is
+    null when its row is gone.
+    """
+    warehouses = await batch_fetch(
+        db,
+        Warehouse,
+        Warehouse.warehouse_id,
+        [line.warehouse for line in lines] + [r['warehouse'] for r in receipts],
+    )
+    facilities = await batch_fetch(
+        db, Facility, Facility.facility_id, (r['facility'] for r in receipts)
+    )
+    for line in lines:
+        warehouse = warehouses.get(line.warehouse)
+        line.__dict__['warehouse_name'] = warehouse.name if warehouse else None
+    for receipt in receipts:
+        warehouse = warehouses.get(receipt['warehouse'])
+        facility = facilities.get(receipt['facility'])
+        receipt['warehouse_name'] = warehouse.name if warehouse else None
+        receipt['facility_name'] = facility.name if facility else None
 
 
 # ── PDF and email (FR-040 to FR-043, R9) ──────────────────────────────────────
