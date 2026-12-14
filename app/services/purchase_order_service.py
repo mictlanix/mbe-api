@@ -434,10 +434,14 @@ async def add_line(
             values['price'], warning = data.price, None
         if data.tax_rate is not None:
             values['tax_rate'] = data.tax_rate
+        supplier_name = await db.scalar(
+            select(Supplier.name).where(Supplier.supplier_id == product.supplier)
+        )
+        mismatch = supplier_mismatch_warning(product, supplier_name, order.supplier)
         db.add(PurchaseOrderDetail(purchase_order=order_id, **values))
         _touch(order, current)
         await db.commit()
-    order.__dict__['warnings'] = [warning] if warning else []
+    order.__dict__['warnings'] = [message for message in (warning, mismatch) if message]
     return order
 
 
