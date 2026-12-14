@@ -3,8 +3,8 @@ from datetime import date
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.deps import CurrentUser, require_privilege
-from app.core.errors import not_found
+from app.core.deps import CurrentUser, get_current_user, require_privilege
+from app.core.errors import DomainError, not_found
 from app.db.session import get_db
 from app.enums import AccessRight, SystemObject
 from app.models.purchases import PurchaseRequest
@@ -33,6 +33,27 @@ _QUEUE = require_privilege(SystemObject.PURCHASE_REQUEST_APPROVAL, AccessRight.R
 _DECIDE = require_privilege(SystemObject.PURCHASE_REQUEST_APPROVAL, AccessRight.UPDATE)
 # Marking lines to purchase is the purchasing agent's job (FR-011).
 _MARK = require_privilege(SystemObject.PURCHASES_ORDERS, AccessRight.UPDATE)
+
+
+async def _read_or_queued(
+    request_id: int,
+    current: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> CurrentUser:
+    """86 Read, or 96 Read on a request the approval queue lists (#381).
+
+    Anyone else gets 86 Read's refusal, unchanged.
+    """
+    try:
+        return await _READ(current, db)
+    except DomainError as refusal:
+        try:
+            await _QUEUE(current, db)
+        except DomainError:
+            raise refusal from None
+        if not await service.is_queued(db, request_id):
+            raise refusal from None
+        return current
 
 
 async def _request_or_404(db: AsyncSession, request_id: int):  # noqa: ANN202
@@ -121,7 +142,7 @@ async def approve_purchase_requests(
 @router.get('/{request_id}', response_model=PurchaseRequestResponse)
 async def get_purchase_request(
     request_id: int,
-    _: CurrentUser = Depends(_READ),
+    _: CurrentUser = Depends(_read_or_queued),
     db: AsyncSession = Depends(get_db),
 ) -> PurchaseRequestResponse:
     return await _response(db, await _request_or_404(db, request_id))
