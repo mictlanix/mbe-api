@@ -294,6 +294,7 @@ class ErrorCode(StrEnum):
     PURCHASE_ORDER_ALREADY_CANCELLED = 'purchase_order.already_cancelled', 409
     PURCHASE_ORDER_CONFIRMED_CANNOT_CANCEL = 'purchase_order.confirmed_cannot_cancel', 409
     PURCHASE_ORDER_LINE_WITHOUT_QUANTITY = 'purchase_order.line_without_quantity', 409
+    PURCHASE_ORDER_LINES_NOT_IN_GROUP = 'purchase_order.lines_not_in_group', 409
     PURCHASE_ORDER_NO_LINES = 'purchase_order.no_lines', 409
     PURCHASE_ORDER_NO_SUPPLIER = 'purchase_order.no_supplier', 409
     PURCHASE_ORDER_NOT_CONFIRMED = 'purchase_order.not_confirmed', 409
