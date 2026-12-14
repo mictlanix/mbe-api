@@ -31,7 +31,7 @@ from app.services.customer_refund_service import (
 from app.services.customer_refund_service import (
     attach_summary_totals as refund_summary_totals,
 )
-from app.services.purchase_order_service import order_receipts
+from app.services.purchase_order_service import attach_place_names, order_receipts
 from app.services.purchase_request_service import (
     _summaries as request_summaries,
 )
@@ -556,6 +556,22 @@ class TestPurchaseRequestNames:
             (None, None, 'Ana Ruiz', None, None),
         ]
 
+    @pytest.mark.asyncio
+    async def test_line_warehouses_share_the_header_warehouse_query(self) -> None:
+        """#378 — the lines' warehouse names add no query; a missing row is null."""
+        (request,) = self._requests(1)
+        lines = [SimpleNamespace(warehouse=w) for w in (2, 3, None)]
+        warehouses = [
+            SimpleNamespace(warehouse_id=2, facility=1, name='W2'),
+            SimpleNamespace(warehouse_id=3, facility=1, name='W3'),
+        ]
+        db = _db(_rows(warehouses), _rows([]), _rows([]), _rows([]), _rows([]))
+
+        await request_summaries(db, [request], lines)
+
+        assert db.execute.await_count == 5
+        assert [line.__dict__['warehouse_name'] for line in lines] == ['W2', 'W3', None]
+
 
 class TestSupplierPaymentNames:
     """#370 — facility and creator names: one query each for the whole page."""
@@ -613,6 +629,50 @@ class TestPurchaseOrderReceipts:
 
         assert db.execute.await_count == 1
         assert [r['status'] for r in receipts[:2]] == ['completed', 'draft'][: len(receipts)]
+
+
+class TestPurchaseOrderPlaceNames:
+    """#378 — the lines' and receipts' warehouse names in one query, the receipts' facility names
+    in another, however many lines and receipts the order has."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('size', PAGE_SIZES)
+    async def test_two_queries_regardless_of_line_and_receipt_count(self, size: int) -> None:
+        lines = [SimpleNamespace(warehouse=i) for i in range(size)]
+        receipts = [{'warehouse': i, 'facility': i} for i in range(size)]
+        db = _db(_rows([]), _rows([]))
+
+        await attach_place_names(db, lines, receipts)
+
+        assert db.execute.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_no_receipts_cost_one_query_and_nothing_costs_none(self) -> None:
+        line = SimpleNamespace(warehouse=1)
+        db = _db(_rows([SimpleNamespace(warehouse_id=1, name='W1')]))
+
+        await attach_place_names(db, [line], [])
+
+        assert db.execute.await_count == 1
+        assert line.__dict__['warehouse_name'] == 'W1'
+        await attach_place_names(_db(), [], [])
+
+    @pytest.mark.asyncio
+    async def test_names_are_attached_and_a_missing_row_is_null(self) -> None:
+        lines = [SimpleNamespace(warehouse=1), SimpleNamespace(warehouse=9)]
+        receipts = [{'warehouse': 1, 'facility': 1}, {'warehouse': 9, 'facility': 9}]
+        db = _db(
+            _rows([SimpleNamespace(warehouse_id=1, name='W1')]),
+            _rows([SimpleNamespace(facility_id=1, name='Matriz')]),
+        )
+
+        await attach_place_names(db, lines, receipts)
+
+        assert [line.__dict__['warehouse_name'] for line in lines] == ['W1', None]
+        assert [(r['warehouse_name'], r['facility_name']) for r in receipts] == [
+            ('W1', 'Matriz'),
+            (None, None),
+        ]
 
 
 class TestInventoryDocumentNames:

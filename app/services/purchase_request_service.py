@@ -710,16 +710,24 @@ async def cancel(db: AsyncSession, request_id: int, *, current: CurrentUser) -> 
 # ── Responses ─────────────────────────────────────────────────────────────────
 
 
-async def _summaries(db: AsyncSession, requests: Sequence[PurchaseRequest]) -> None:
+async def _summaries(
+    db: AsyncSession,
+    requests: Sequence[PurchaseRequest],
+    lines: Sequence[PurchaseRequestDetail] = (),
+) -> None:
     """`status`, `facility`, `line_count`, the last rejection and the names, with grouped reads.
 
     One query per kind of name (#370): warehouses, facilities, and the creator, updater and
-    rejecting employees together. A name is null when its row is gone.
+    rejecting employees together. A name is null when its row is gone. The `lines` given get
+    their `warehouse_name` from the same warehouse query (#378).
     """
     if not requests:
         return
     warehouses = await batch_fetch(
-        db, Warehouse, Warehouse.warehouse_id, (request.warehouse for request in requests)
+        db,
+        Warehouse,
+        Warehouse.warehouse_id,
+        [request.warehouse for request in requests] + [line.warehouse for line in lines],
     )
     counts = dict(
         (
@@ -761,6 +769,9 @@ async def _summaries(db: AsyncSession, requests: Sequence[PurchaseRequest]) -> N
             updater_name=employee_name(employees.get(request.updater)),
             rejected_by_name=employee_name(employees.get(request.__dict__['rejected_by'])),
         )
+    for line in lines:
+        warehouse = warehouses.get(line.warehouse)
+        line.__dict__['warehouse_name'] = warehouse.name if warehouse else None
 
 
 async def attach_last_rejections(db: AsyncSession, requests: Sequence[PurchaseRequest]) -> None:
@@ -794,10 +805,11 @@ async def attach_last_rejections(db: AsyncSession, requests: Sequence[PurchaseRe
 
 
 async def attach(db: AsyncSession, request: PurchaseRequest) -> PurchaseRequest:
-    """The summary fields, `warnings`, and the lines with their product and live PO line."""
-    await _summaries(db, [request])
-    request.__dict__.setdefault('warnings', [])
+    """The summary fields, `warnings`, and the lines with their product, warehouse name and live
+    PO line."""
     lines = await _lines(db, request.purchase_request_id)
+    await _summaries(db, [request], lines)
+    request.__dict__.setdefault('warnings', [])
     products = {
         product.product_id: product
         for product in (

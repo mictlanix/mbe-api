@@ -426,6 +426,9 @@ async def test_skipped_lines_and_generated_receipts_come_through() -> None:
             'inventory_receipt_id': 8,
             'warehouse': 2,
             'facility': 1,
+            # The mocked service attaches no names (#378).
+            'warehouse_name': None,
+            'facility_name': None,
             'line_count': 3,
             'status': 'draft',
         }

@@ -137,6 +137,8 @@ class PurchaseRequestLine(BaseModel):
     product_name: str | None
     quantity: Decimal
     warehouse: int | None
+    #: Joined name, null when the row is gone (#378).
+    warehouse_name: str | None = None
     to_purchase: bool
     min_order_qty: int | None
     #: The live purchase-order line this line is on, if any (FR-010).
@@ -224,6 +226,8 @@ class PurchaseOrderLine(BaseModel):
     product_code: str
     product_name: str
     warehouse: int | None
+    #: Joined name, null when the row is gone (#378).
+    warehouse_name: str | None = None
     quantity: Decimal
     price: Decimal
     tax_rate: Decimal
@@ -247,6 +251,9 @@ class GeneratedReceipt(BaseModel):
     inventory_receipt_id: int
     warehouse: int
     facility: int
+    #: Joined names, null when the row is gone (#378).
+    warehouse_name: str | None = None
+    facility_name: str | None = None
     line_count: int
     #: Derived as on `InventoryReceiptSummary` (#355).
     status: DocumentStatus

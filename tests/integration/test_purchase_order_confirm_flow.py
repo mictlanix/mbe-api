@@ -316,3 +316,32 @@ async def test_non_stockable_lines_get_no_receipt_and_no_progress(client, db, se
     assert [ln['product'] for ln in complementary['lines']] == [setup.stockable]
     confirmed = await client.post(f'{RECEIPTS}/{complementary["inventory_receipt_id"]}/confirm')
     assert confirmed.status_code == 200, confirmed.text
+
+
+async def test_lines_and_receipts_carry_warehouse_and_facility_names(client, db, seeded):
+    """#378 — the lines name their warehouse and the receipts their warehouse and facility."""
+    from app.models.core import Facility, Warehouse
+
+    setup, vendor, other = await _setup(db)
+    order, _ = await seed.purchase_order(
+        db,
+        lines=[(setup.stockable, '5', setup.a.warehouse), (other, '3', setup.b.warehouse)],
+        completed=False,
+        supplier=vendor,
+    )
+    home = (await db.get(Warehouse, setup.a.warehouse)).name
+    home_facility = (await db.get(Facility, setup.a.facility)).name
+
+    got = (await client.get(f'{URL}/{order}')).json()
+    assert [line['warehouse_name'] for line in got['lines']] == [home, 'Almacén W2']
+    assert got['receipts'] == []
+
+    for body in (
+        (await client.post(f'{URL}/{order}/confirm')).json(),
+        (await client.get(f'{URL}/{order}')).json(),
+    ):
+        assert [line['warehouse_name'] for line in body['lines']] == [home, 'Almacén W2']
+        assert [(g['warehouse_name'], g['facility_name']) for g in body['receipts']] == [
+            (home, home_facility),
+            ('Almacén W2', 'Sucursal'),
+        ]

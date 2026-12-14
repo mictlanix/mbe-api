@@ -686,3 +686,20 @@ async def test_responses_and_list_rows_carry_the_names(client, db, seeded):
         (await db.get(Warehouse, 1)).name,
         (await db.get(Facility, 1)).name,
     )
+
+
+async def test_lines_carry_their_warehouse_name(client, db, seeded):
+    """#378 — each line names its own warehouse, on every route that returns the request."""
+    from app.models.core import Warehouse
+
+    setup = await seed.setup_inventory(db)
+    home = (await db.get(Warehouse, setup.a.warehouse)).name
+    request = await _draft(client, setup.b.warehouse)
+    added = await _add(client, request, 1, quantity='1', warehouse=setup.a.warehouse)
+    assert [line['warehouse_name'] for line in added.json()['lines']] == [home]
+    added = await _add(client, request, 1, quantity='2')
+    assert [line['warehouse_name'] for line in added.json()['lines']] == [home, 'Almacén W2']
+    got = (await client.get(f'{URL}/{request}')).json()
+    assert [line['warehouse_name'] for line in got['lines']] == [home, 'Almacén W2']
+    submitted = (await client.post(f'{URL}/{request}/submit')).json()
+    assert [line['warehouse_name'] for line in submitted['lines']] == [home, 'Almacén W2']
