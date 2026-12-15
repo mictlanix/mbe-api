@@ -140,8 +140,18 @@ async def create_purchase_order_from_group(
     current: CurrentUser = Depends(_CREATE),
     db: AsyncSession = Depends(get_db),
 ) -> PurchaseOrderResponse:
-    """One draft PO from a supplier and facility's pending lines (FR-025)."""
-    order = await service.create_from_group(db, data.supplier, data.facility, current=current)
+    """One draft PO from a supplier and facility's pending lines (FR-025).
+
+    `purchase_request_detail_ids` takes only those lines, which must all be pending in the group;
+    the rest stay pending (#382).
+    """
+    order = await service.create_from_group(
+        db,
+        data.supplier,
+        data.facility,
+        purchase_request_detail_ids=data.purchase_request_detail_ids,
+        current=current,
+    )
     return await _response(db, order)
 
 

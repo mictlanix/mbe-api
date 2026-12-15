@@ -492,6 +492,107 @@ async def test_a_to_purchase_that_lost_the_race_creates_no_po(client, db, seeded
     assert new_orders == []
 
 
+async def test_to_purchase_takes_only_the_chosen_lines(client, db, seeded):
+    """#382: the chosen lines go on the PO and the group's others stay pending."""
+    a, _, pa, _, _ = await _vendors(db)
+    other = await seed.product(db, code='PA2', supplier=a)
+    _, lines = await seed.purchase_request(
+        db,
+        warehouse=1,
+        lines=[(pa, '1', 1), (other, '2', 1), (pa, '3', 1)],
+        state='approved',
+        serial=1,
+    )
+
+    response = await client.post(
+        f'{URL}/to-purchase',
+        json={
+            'supplier': a,
+            'facility': 1,
+            'purchase_request_detail_ids': [lines[2], lines[0], lines[0]],
+        },
+    )
+    assert response.status_code == 201, response.text
+    created = response.json()
+    assert created['skipped'] == []
+    assert [ln['purchase_request_detail'] for ln in created['lines']] == [lines[0], lines[2]]
+
+    [group] = (await client.get(f'{URL}/to-purchase')).json()['items']
+    assert [ln['purchase_request_detail_id'] for ln in group['lines']] == [lines[1]]
+
+
+async def test_to_purchase_refuses_lines_not_pending_in_the_group(client, db, seeded):
+    setup = await seed.setup_inventory(db)
+    a, _, pa, pb, _ = await _vendors(db)
+    _, lines = await seed.purchase_request(
+        db, warehouse=1, lines=[(pa, '1', 1), (pb, '1', 1)], state='approved', serial=1
+    )
+    _, elsewhere = await seed.purchase_request(
+        db,
+        warehouse=setup.b.warehouse,
+        lines=[(pa, '1', setup.b.warehouse)],
+        state='approved',
+        serial=2,
+    )
+    _, ordered = await seed.purchase_request(
+        db, warehouse=1, lines=[(pa, '1', 1)], state='approved', serial=3
+    )
+    await seed.purchase_order(db, lines=[(pa, '1', 1)], completed=False, request_lines=ordered)
+    orders_before = len((await db.execute(select(PurchaseOrder))).scalars().all())
+
+    # Another supplier's line, another facility's, one already on a PO, an unknown id.
+    for bad in (lines[1], elsewhere[0], ordered[0], 999_999):
+        response = await client.post(
+            f'{URL}/to-purchase',
+            json={'supplier': a, 'facility': 1, 'purchase_request_detail_ids': [lines[0], bad]},
+        )
+        body = assert_problem(response, 409, 'purchase_order.lines_not_in_group')
+        assert body['params'] == {
+            'supplier_id': a,
+            'facility_id': 1,
+            'purchase_request_detail_ids': [bad],
+        }
+    db.expire_all()
+    assert len((await db.execute(select(PurchaseOrder))).scalars().all()) == orders_before
+
+    response = await client.post(
+        f'{URL}/to-purchase',
+        json={'supplier': a, 'facility': 1, 'purchase_request_detail_ids': []},
+    )
+    assert response.status_code == 422, response.text
+
+
+async def test_chosen_lines_taken_before_the_lock_create_no_po(client, db, seeded, monkeypatch):
+    """A chosen line taken between the pre-read and the lock refuses the call, not skips it."""
+    a, _, pa, _, _ = await _vendors(db)
+    _, lines = await seed.purchase_request(
+        db, warehouse=1, lines=[(pa, '1', 1), (pa, '2', 1)], state='approved', serial=1
+    )
+    lock = service.requests.lock_request_lines
+    new_orders: list = []
+
+    async def taken_then_locked(session, ids):  # noqa: ANN001, ANN202
+        await seed.purchase_order(
+            session, lines=[(pa, '1', 1)], completed=False, supplier=a, request_lines=lines[:1]
+        )
+        await lock(session, ids)
+
+    def new_order(*args, **kwargs):  # noqa: ANN202
+        new_orders.append(args)
+        return original_new_order(*args, **kwargs)
+
+    original_new_order = service._new_order
+    monkeypatch.setattr(service.requests, 'lock_request_lines', taken_then_locked)
+    monkeypatch.setattr(service, '_new_order', new_order)
+    response = await client.post(
+        f'{URL}/to-purchase',
+        json={'supplier': a, 'facility': 1, 'purchase_request_detail_ids': lines},
+    )
+    body = assert_problem(response, 409, 'purchase_order.lines_not_in_group')
+    assert body['params']['purchase_request_detail_ids'] == [lines[0]]
+    assert new_orders == []
+
+
 async def test_to_purchase_needs_a_supplier(client, db, seeded):
     response = await client.post(f'{URL}/to-purchase', json={'supplier': None, 'facility': 1})
     assert response.status_code == 422

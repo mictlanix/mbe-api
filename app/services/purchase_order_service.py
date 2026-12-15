@@ -823,13 +823,33 @@ async def add_request_lines(
     return order
 
 
+def _lines_not_in_group(supplier: int, facility: int, ids: Iterable[int]) -> DomainError:
+    return DomainError(
+        ErrorCode.PURCHASE_ORDER_LINES_NOT_IN_GROUP,
+        'Some lines are not pending for this supplier and facility',
+        {
+            'supplier_id': supplier,
+            'facility_id': facility,
+            'purchase_request_detail_ids': sorted(ids),
+        },
+    )
+
+
 async def create_from_group(
-    db: AsyncSession, supplier: int, facility: int, *, current: CurrentUser
+    db: AsyncSession,
+    supplier: int,
+    facility: int,
+    *,
+    purchase_request_detail_ids: Sequence[int] | None = None,
+    current: CurrentUser,
 ) -> PurchaseOrder:
-    """One draft PO for a supplier and facility from all of that group's pending lines (FR-025).
+    """One draft PO for a supplier and facility from that group's pending lines (FR-025): all of
+    them, or only `purchase_request_detail_ids`, every one of which must be pending in the group
+    (#382).
 
     The group's line ids are read before the commit; their rows are then locked ascending, and
-    re-checked. The new PO does not exist yet, so the line rows are the only locks (R3, R8).
+    re-checked. The new PO does not exist yet, so the line rows are the only locks (R3, R8). With
+    chosen lines, one taken meanwhile refuses the whole call instead of being skipped.
     """
     async with inv.busy_as_conflict(db):
         await _supplier(db, supplier)
@@ -838,6 +858,11 @@ async def create_from_group(
             row.purchase_request_detail_id
             for row in (await db.execute(query.where(facility_column == facility))).all()
         ]
+        if purchase_request_detail_ids is not None:
+            wanted = set(purchase_request_detail_ids)
+            if outside := wanted.difference(ids):
+                raise _lines_not_in_group(supplier, facility, outside)
+            ids = [line_id for line_id in ids if line_id in wanted]
         if not ids:
             raise DomainError(
                 ErrorCode.PURCHASE_ORDER_NOTHING_PENDING,
@@ -850,6 +875,10 @@ async def create_from_group(
         lines, header_warehouses, states = await _locked_request_lines(db, ids)
         # Re-checked before the PO exists, so a call that lost the race uses up no PO number.
         pending, skipped = await _still_pending(db, lines, states)
+        if purchase_request_detail_ids is not None and skipped:
+            raise _lines_not_in_group(
+                supplier, facility, (line['purchase_request_detail'] for line in skipped)
+            )
         if not pending:
             raise DomainError(
                 ErrorCode.PURCHASE_ORDER_NOTHING_PENDING,

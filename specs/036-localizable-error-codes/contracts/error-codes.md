@@ -380,6 +380,7 @@ Spec 039. The PAC's own text is never a catalog value, with the one exception of
 | `purchase_order.already_cancelled` | 409 | — | The purchase order was already cancelled. |
 | `purchase_order.confirmed_cannot_cancel` | 409 | — | A confirmed purchase order cannot be cancelled. |
 | `purchase_order.line_without_quantity` | 409 | product_code: str | A line has no quantity at confirmation. |
+| `purchase_order.lines_not_in_group` | 409 | supplier_id: int, facility_id: int, purchase_request_detail_ids: list[int] | Creating an order from a supplier and facility group with request lines that are not pending in that group (unknown, of another group, or already ordered); nothing is created. |
 | `purchase_order.no_lines` | 409 | — | A purchase order cannot be confirmed, or a quotation requested, without lines. |
 | `purchase_order.no_supplier` | 409 | — | A purchase order cannot be confirmed, or a quotation requested, without a supplier. |
 | `purchase_order.not_confirmed` | 409 | purchase_order_id: int | The purchase order is not confirmed. |

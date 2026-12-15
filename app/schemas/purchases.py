@@ -209,6 +209,9 @@ class ToPurchaseCreate(BaseModel):
     #: Required: lines without a supplier are added to a PO by hand (FR-024).
     supplier: int
     facility: int
+    #: The group's pending lines to order, as `GET /to-purchase` lists them; null or absent orders
+    #: the whole group (#382). Duplicates count once.
+    purchase_request_detail_ids: list[int] | None = Field(default=None, min_length=1)
 
 
 class PurchaseOrderEmailRequest(QuoteEmailRequest):
