@@ -10,7 +10,7 @@ Object 86 is PurchaseRequest and 96 is PurchaseRequestApproval. "Facility" in th
 |---|---|---|---|---|
 | GET | `` | 86 Read | `all` (false), `status` (`draft`, `submitted`, `approved`, `cancelled`), `warehouse`, `facility`, `creator`, `serial`, `id`, `from`, `to`, `skip`, `limit` | 200 `ListResponse[PurchaseRequestSummary]` |
 | POST | `` | 86 Create | `{warehouse?, comment?}`; warehouse defaults to the caller's point of sale | 201 `PurchaseRequestResponse` |
-| GET | `/{id}` | 86 Read | — | 200 |
+| GET | `/{id}` | 86 Read, or 96 Read on a request in the approval queue (#381) | — | 200 |
 | PUT | `/{id}` | 86 Update, facility | `{warehouse?, comment?}` | 200 |
 | POST | `/{id}/lines` | 86 Update, facility | `{product, quantity?, product_name?, warehouse?}` | 200 |
 | PUT | `/{id}/lines/{line_id}` | 86 Update, facility | `{quantity?, product_name?, warehouse?}` | 200 |

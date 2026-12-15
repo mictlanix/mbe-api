@@ -72,6 +72,7 @@ Supervisor queue to review and approve or reject submitted purchase requests.
 
 ### Approval Queue Filter
 - Submitted requests (`completed = 1`, `approved = 0`, not cancelled) of every facility, oldest first, filterable by `facility`, with each request's line count.
+- **Reading a queued request** (#381): Read on PurchaseRequestApproval (96) also opens `GET /purchase-requests/{id}` for a request the queue holds, without PurchaseRequest (86). Any other request answers the 403 of a caller without 86 Read, and every other purchase-request route still needs 86.
 
 ### Features
 - **Approve:** a submitted request only. Records the approving employee and the time. The requester may approve their own request.

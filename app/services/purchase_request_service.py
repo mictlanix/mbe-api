@@ -906,11 +906,26 @@ async def list_requests(
     return await _page(db, clauses, header.purchase_request_id.desc(), skip, limit)
 
 
+def _queued() -> ColumnElement[bool]:
+    """What the approval queue holds: submitted requests, of every facility (FR-007)."""
+    return request_status_clause(RequestStatus.SUBMITTED)
+
+
+async def is_queued(db: AsyncSession, request_id: int) -> bool:
+    """Whether the request is one `approval_queue` lists, with no facility filter (#381)."""
+    found = await db.scalar(
+        select(PurchaseRequest.purchase_request_id).where(
+            PurchaseRequest.purchase_request_id == request_id, _queued()
+        )
+    )
+    return found is not None
+
+
 async def approval_queue(
     db: AsyncSession, *, facility: int | None = None, skip: int = 0, limit: int = 20
 ) -> tuple[list[PurchaseRequest], int]:
     """Submitted requests of every facility, oldest first (FR-007)."""
-    clauses = [request_status_clause(RequestStatus.SUBMITTED)]
+    clauses = [_queued()]
     if facility is not None:
         clauses.append(Warehouse.facility == facility)
     return await _page(db, clauses, PurchaseRequest.purchase_request_id, skip, limit)

@@ -10,10 +10,12 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from app.core.config import settings
-from app.core.deps import CurrentUser
-from app.enums import SourceType
+from app.core.deps import CurrentUser, get_current_user
+from app.enums import AccessRight, SourceType, SystemObject
+from app.main import app as fastapi_app
 from app.models.incidence import Incidence
 from app.models.purchases import PurchaseRequest, PurchaseRequestDetail
+from app.models.user import AccessPrivilege
 from app.schemas.purchases import PurchaseRequestUpdate, RejectRequest
 from app.services import purchase_request_service as service
 from tests.integration import inventory_seed as seed
@@ -571,6 +573,106 @@ async def test_the_approval_queue_is_oldest_first_across_facilities(client, db, 
     ]
     body = (await client.get(f'{URL}/approval-queue', params={'facility': setup.b.facility})).json()
     assert [i['purchase_request_id'] for i in body['items']] == [second]
+
+
+# ── An approver without PurchaseRequest (86) reads what the queue lists (#381) ─
+
+
+async def _as(db, **masks: int) -> None:
+    """The caller becomes a non-administrator of facility 1 holding only `masks`, by object name."""
+    for name, mask in masks.items():
+        db.add(
+            AccessPrivilege(
+                user_id='tester', system_object=int(SystemObject[name]), privileges=mask
+            )
+        )
+    await db.commit()
+    caller = CurrentUser(
+        user_id='tester', session_version=1, administrator=False, facility_id=1, employee_id=1
+    )
+    fastapi_app.dependency_overrides[get_current_user] = lambda: caller
+
+
+def _refused_read(response) -> None:  # noqa: ANN001
+    """86 Read's refusal, as a caller without 86 gets it today."""
+    body = assert_problem(response, 403, 'auth.forbidden')
+    assert body['params'] == {
+        'required': [{'system_object': SystemObject.PURCHASE_REQUEST, 'right': AccessRight.READ}]
+    }
+
+
+async def test_an_approver_reads_a_queued_request_of_any_facility(client, db, seeded):
+    setup = await seed.setup_inventory(db)
+    here, _ = await seed.purchase_request(
+        db, warehouse=1, lines=[(1, '2', 1)], state='submitted', serial=1
+    )
+    there, _ = await seed.purchase_request(
+        db, warehouse=setup.b.warehouse, lines=[(1, '1', 1)], state='submitted', serial=1
+    )
+    await _as(db, PURCHASE_REQUEST_APPROVAL=AccessRight.READ)
+
+    queued = {
+        i['purchase_request_id']
+        for i in (await client.get(f'{URL}/approval-queue')).json()['items']
+    }
+    assert queued == {here, there}
+    for request in (here, there):
+        response = await client.get(f'{URL}/{request}')
+        assert response.status_code == 200, response.text
+        assert (response.json()['status'], len(response.json()['lines'])) == ('submitted', 1)
+
+
+async def test_an_approver_is_refused_a_request_not_in_the_queue(client, db, seeded):
+    draft, _ = await seed.purchase_request(db, warehouse=1, lines=[(1, '1', 1)])
+    approved, _ = await seed.purchase_request(
+        db, warehouse=1, lines=[(1, '1', 1)], state='approved', serial=1
+    )
+    cancelled, _ = await seed.purchase_request(
+        db, warehouse=1, lines=[(1, '1', 1)], state='cancelled', serial=2
+    )
+    await _as(db, PURCHASE_REQUEST_APPROVAL=AccessRight.READ | AccessRight.UPDATE)
+
+    for request in (draft, approved, cancelled, 999_999):
+        _refused_read(await client.get(f'{URL}/{request}'))
+
+
+async def test_an_approver_without_86_still_cannot_write_or_list(client, db, seeded):
+    request, lines = await seed.purchase_request(
+        db, warehouse=1, lines=[(1, '1', 1)], state='submitted', serial=1
+    )
+    await _as(db, PURCHASE_REQUEST_APPROVAL=AccessRight.READ | AccessRight.UPDATE)
+
+    assert (await client.get(f'{URL}/{request}')).status_code == 200
+    for method, path, body in (
+        ('get', '', None),
+        ('post', '', {}),
+        ('put', f'/{request}', {'comment': 'x'}),
+        ('post', f'/{request}/lines', {'product': 1}),
+        ('put', f'/{request}/lines/{lines[0]}', {'quantity': '3'}),
+        ('delete', f'/{request}/lines/{lines[0]}', None),
+        ('post', f'/{request}/submit', None),
+        ('post', f'/{request}/cancel', None),
+    ):
+        kwargs = {} if body is None else {'json': body}
+        response = await getattr(client, method)(URL + path, **kwargs)
+        assert_problem(response, 403, 'auth.forbidden')
+
+    # Approving and rejecting keep their own right.
+    response = await client.post(f'{URL}/{request}/reject', json={'reason': 'No'})
+    assert response.status_code == 200, response.text
+
+
+async def test_a_purchase_request_reader_is_unchanged(client, db, seeded):
+    draft, _ = await seed.purchase_request(db, warehouse=1, lines=[(1, '1', 1)])
+    approved, _ = await seed.purchase_request(
+        db, warehouse=1, lines=[(1, '1', 1)], state='approved', serial=1
+    )
+    await _as(db, PURCHASE_REQUEST=AccessRight.READ)
+
+    for request in (draft, approved):
+        assert (await client.get(f'{URL}/{request}')).status_code == 200
+    assert_problem(await client.get(f'{URL}/999999'), 404, 'resource.not_found')
+    assert_problem(await client.get(f'{URL}/approval-queue'), 403, 'auth.forbidden')
 
 
 async def _employee(db) -> int:
