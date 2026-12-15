@@ -114,6 +114,38 @@ async def test_a_product_without_cost_defaults_to_zero_with_a_warning(client, db
     ]
 
 
+async def test_a_hand_line_of_another_suppliers_product_warns(client, db, seeded):
+    """#380: the same warning, code and params, as the request-lines path."""
+    a, b, _, pb, _ = await _vendors(db)
+    order = await _order(client, a)
+    response = await client.post(f'{URL}/{order}/lines', json={'product': pb, 'quantity': '1'})
+    assert response.status_code == 200, response.text
+    assert response.json()['warnings'] == [
+        {
+            'code': 'purchase_order.supplier_mismatch',
+            'detail': 'PB is supplied by another supplier',
+            'params': {
+                'product_id': pb,
+                'product_code': 'PB',
+                'product_supplier_id': b,
+                'product_supplier_name': 'Beta',
+                'supplier_id': a,
+            },
+        }
+    ]
+
+
+async def test_a_hand_line_of_the_orders_supplier_or_none_does_not_warn(client, db, seeded):
+    a, _, pa, _, pn = await _vendors(db)
+    order = await _order(client, a)
+    for product in (pa, pn):
+        response = await client.post(
+            f'{URL}/{order}/lines', json={'product': product, 'quantity': '1', 'price': '1'}
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()['warnings'] == []
+
+
 async def test_line_and_header_refusals(client, db, seeded):
     setup = await seed.setup_inventory(db)
     a, *_ = await _vendors(db)
