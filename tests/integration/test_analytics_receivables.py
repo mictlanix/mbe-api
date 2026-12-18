@@ -127,6 +127,34 @@ async def test_grouped_by_payment_terms_the_rows_add_up_to_the_total(
     assert body['totals']['values']['open_orders'] == '5'
 
 
+async def test_by_aging_bucket_every_range_comes_in_order_with_zeros(
+    client: AsyncClient, book: dict[str, int]
+) -> None:
+    body = await _query(client, 'receivable', dimensions=['aging_bucket'])
+
+    rows = [(row['keys'][0]['value'], row['values']['receivable']) for row in body['rows']]
+    assert rows == [
+        ('current', '850.00'), ('1-30', '1723.62'), ('31-60', '800.00'), ('61-90', '0.00'),
+        ('90+', '0.00'),
+    ], '#388'  # fmt: skip
+
+    named = [{'dimension': 'aging_bucket', 'values': ['90+', 'current']}]
+    body = await _query(client, 'receivable', dimensions=['aging_bucket'], filters=named)
+    assert [row['keys'][0]['value'] for row in body['rows']] == ['current', '90+']
+
+
+async def test_the_none_sales_agent_row_drills_to_itself(
+    client: AsyncClient, book: dict[str, int]
+) -> None:
+    body = await _query(client, 'receivable', dimensions=['sales_agent'])
+
+    none = next(row for row in body['rows'] if row['keys'][0]['value'] is None)
+    assert none['keys'][0]['label'] == '(none)'
+    assert none['drill'] == [{'dimension': 'sales_agent', 'values': ['']}]
+    drilled = await _query(client, 'receivable', filters=none['drill'])
+    assert drilled['totals']['values'] == none['values'] == {'receivable': '1973.62'}, '#388'
+
+
 def test_the_receivable_definition_states_the_2025_caveat() -> None:
     assert '2025 month-ends understate' in MEASURES[MeasureKey.RECEIVABLE].definition
 

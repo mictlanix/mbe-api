@@ -2,7 +2,8 @@
 
 Every section is an `engine.run` of a query definition with the customer's filter forced, so each
 equals `POST /analytics/query` for the definition it echoes. Orders per month is the `orders`
-measure over the 12 months up to `end`; the credit limit and utilization are spec 033's.
+measure over the 12 months up to `end`, and days between orders the same window's days ÷ that
+count; the credit limit and utilization are spec 033's.
 """
 
 from datetime import date, datetime, timedelta
@@ -33,8 +34,8 @@ TOP = 10
 MONTHS = 12
 #: The response's figures; each stays null when the caller lacks its family.
 FIGURES = (
-    'sales', 'receivable', 'top_products', 'last_purchase', 'orders_per_month', 'credit_limit',
-    'credit_utilization',
+    'sales', 'receivable', 'top_products', 'last_purchase', 'orders_per_month',
+    'days_between_orders', 'credit_limit', 'credit_utilization',
 )  # fmt: skip
 
 
@@ -94,7 +95,7 @@ async def build(
             measures += [MeasureKey.GROSS_MARGIN, MeasureKey.MARGIN_PCT]
         figures['sales'] = await run(measures=measures, comparison=Comparison.PREVIOUS_PERIOD)
         figures['top_products'] = await run(
-            measures=[MeasureKey.NET_SALES], dimensions=[DimensionKey.PRODUCT],
+            measures=[MeasureKey.NET_SALES, MeasureKey.UNITS], dimensions=[DimensionKey.PRODUCT],
             sort=f'-{MeasureKey.NET_SALES.value}', top=TOP,
         )  # fmt: skip
         year_earlier, _ = engine.comparison_period(
@@ -104,6 +105,11 @@ async def build(
         orders = await run(measures=[MeasureKey.ORDERS], start=since)
         count = orders.totals.values[MeasureKey.ORDERS.value] or Decimal(0)
         figures['orders_per_month'] = (count / MONTHS).quantize(engine.CENT, rounding=ROUND_HALF_UP)
+        if count >= 2:
+            days = (request.end - since).days + 1
+            figures['days_between_orders'] = (days / count).quantize(
+                engine.CENT, rounding=ROUND_HALF_UP
+            )
         figures['last_purchase'] = await last_purchase(
             db, request.customer, since, request.end, facility
         )
