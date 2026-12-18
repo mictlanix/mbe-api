@@ -784,27 +784,34 @@ async def search_outstanding(
 
 
 async def payments_with_credit(
-    db: AsyncSession, *, customers: Sequence[int], facility: int | None = None
+    db: AsyncSession,
+    *,
+    customers: Sequence[int],
+    facility: int | None = None,
+    as_of: datetime | None = None,
 ) -> list[CustomerPayment]:
     """The customers' payments with more than 0.01 left to apply, oldest first, each carrying
     `unapplied` (spec 033, FR-005a, FR-020).
 
     Unapplied is computed in the query, the same arithmetic as `unapplied_amount`, so the walk-in
     customer's tens of thousands of fully used cash payments never leave the database.
+
+    `as_of` gives them at a past moment (#388): the payments dated by then, less the applications
+    that count by then under the order balance's rule (spec 038, research R7).
     """
     if not customers:
         return []
     used = func.coalesce(func.sum(SalesOrderPayment.amount + SalesOrderPayment.amount_change), 0)
     unapplied = CustomerPayment.amount - used
+    applied = and_(
+        SalesOrderPayment.customer_payment == CustomerPayment.customer_payment_id,
+        SalesOrderPayment.cancelled.is_(False),
+    )
+    if as_of is not None:
+        applied = and_(applied, sales_order_service.application_date() <= as_of)
     query = (
         select(CustomerPayment, unapplied)
-        .outerjoin(
-            SalesOrderPayment,
-            and_(
-                SalesOrderPayment.customer_payment == CustomerPayment.customer_payment_id,
-                SalesOrderPayment.cancelled.is_(False),
-            ),
-        )
+        .outerjoin(SalesOrderPayment, applied)
         .where(CustomerPayment.customer.in_(list(customers)))
         .group_by(CustomerPayment.customer_payment_id)
         .having(unapplied > totals.SETTLED)
@@ -812,6 +819,8 @@ async def payments_with_credit(
     )
     if facility is not None:
         query = query.where(CustomerPayment.facility == facility)
+    if as_of is not None:
+        query = query.where(CustomerPayment.date <= as_of)
     payments = []
     for payment, left in (await db.execute(query)).all():
         payment.__dict__['unapplied'] = Decimal(left)

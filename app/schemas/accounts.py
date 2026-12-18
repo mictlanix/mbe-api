@@ -4,6 +4,7 @@ Both sides share these shapes. Fields that exist on one side only are optional: 
 on customers, the facility and salesperson on orders, the cutoff on suppliers.
 """
 
+from datetime import date
 from decimal import Decimal
 from typing import Self
 
@@ -39,12 +40,21 @@ class PartySummary(BaseModel):
     oldest: LocalDateTime | None
     credit: Decimal
     net: Decimal
-    credit_limit: Decimal | None
+    credit_limit: Decimal | None = Field(
+        description="The party's one limit, company-wide: a customer's is not per facility."
+    )
     credit_days: int | None
-    #: Owed across every facility; utilization and available credit read it (FR-015).
-    owed_company: Decimal
-    utilization: Decimal | None
-    available_credit: Decimal | None
+    owed_company: Decimal = Field(
+        description='Owed across every facility, whatever the scope: the balance the credit '
+        'limit is used by. Utilization and available credit read it (FR-015, #388).'
+    )
+    utilization: Decimal | None = Field(
+        description='owed_company ÷ credit_limit, company-wide like the limit, so it can exceed '
+        'owed ÷ credit_limit for a facility-scoped reader; null without a limit.'
+    )
+    available_credit: Decimal | None = Field(
+        description='credit_limit − owed_company, company-wide; null without a limit.'
+    )
 
 
 class AccountScope(BaseModel):
@@ -65,6 +75,11 @@ class AccountsSummaryResponse(BaseModel):
     totals: AccountTotals
     #: Suppliers only: balances count from this date; null until go-live sets it.
     cutoff: LocalDateTime | None = None
+    as_of: date | None = Field(
+        None,
+        description='Customers only: the day the balances are at, today or the stored month-end '
+        'the `as_of` parameter read (#388). Null on accounts payable.',
+    )
 
 
 class LinkedDocument(BaseModel):

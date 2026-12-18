@@ -16,6 +16,7 @@ The summary: one row per party with an open document in scope.
 | `sales_agent` | int | AR only |
 | `sort` | `owed` \| `overdue` \| `oldest` | Default `owed`, descending (`oldest` ascending) |
 | `skip`, `limit` | int | Default 0 and 50; maximum 200 |
+| `as_of` | date | AR only (#388). The balances at the end of that day, read as `POST /analytics/query` reads a receivable (spec 038, R8): today, or a later day, is live; an earlier day reads the stored month-end on or before it. A month-end before 2025-01-31 is `analytics.before_history` (422) |
 
 **200** `ListResponse[PartySummary]`:
 
@@ -32,13 +33,16 @@ The summary: one row per party with an open document in scope.
   }],
   "total": 136,
   "scope": {"facility": 54, "all_facilities": false},
-  "totals": {"owed": "…", "overdue": "…", "buckets": {"…": "…"}}
+  "totals": {"owed": "…", "overdue": "…", "buckets": {"…": "…"}},
+  "as_of": "2026-11-30"
 }
 ```
 
 - `sales_agent` and `sales_agent_name` appear on AR only.
 - `scope.facility` is null when `all_facilities` is true.
 - **AP** adds `"cutoff": "2027-01-01T00:00:00"` or `null`. With a null cutoff the list is empty.
+- **Credit is company-wide** (#388). A customer has one credit limit, not one per facility. `owed_company` is what the party owes across every facility whatever the scope, and `utilization` (`owed_company ÷ credit_limit`) and `available_credit` (`credit_limit − owed_company`) read it. For a facility-scoped reader `owed` is the facility's, so `utilization` can show credit used by another facility's orders; `owed_company` is the balance to show beside it.
+- **`as_of`** (#388) is the day the balances are at: today, or the month-end the `as_of` parameter read; null on AP. At a month-end, each party's rows, paging, sorting and totals are computed as today's are, from the orders and balances the month-end's snapshot stores, the same ones the analytics receivable sums at that month-end; the aging is at the month-end; `oldest` is the earliest of those orders; `credit` and `net` count the payments dated by then less the applications counted by then (spec 038, R7). The name, credit limit and sales agent are the customer's today. A month-end the snapshot job has not written holds nothing.
 
 ## GET /{side}/{party_id}
 

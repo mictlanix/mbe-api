@@ -381,7 +381,9 @@ async def test_the_customer_export_gives_the_responses_figures(
             for measure, value in row['values'].items():
                 before = (row['comparison'] or {}).get(measure)
                 expected[(name, label, measure)] = (value or '', before or '')
-    for figure in ('last_purchase', 'orders_per_month', 'credit_limit', 'credit_utilization'):
+    for figure in (
+        'last_purchase', 'orders_per_month', 'credit_limit', 'credit_utilization', 'owed_company',
+    ):
         value = body[figure]
         if figure == 'last_purchase' and value:
             value = datetime.fromisoformat(value).isoformat(sep=' ', timespec='minutes')

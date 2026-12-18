@@ -7,7 +7,7 @@ written once here, and each side supplies its own documents, credit and party da
 
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -21,7 +21,7 @@ from app.enums import CurrencyCode, FiscalDocumentType, SourceType
 from app.models.core import Employee, Facility
 from app.models.customer import Customer
 from app.models.fiscal import FiscalDocument, FiscalDocumentDetail
-from app.models.sales import CustomerPayment, SalesOrderDetail, SalesOrderPayment
+from app.models.sales import CustomerPayment, SalesOrder, SalesOrderDetail, SalesOrderPayment
 from app.models.supplier import Supplier, SupplierPayment
 from app.services import (
     customer_payment_service,
@@ -139,12 +139,13 @@ class Party:
 @dataclass(frozen=True)
 class Side:
     """What one side supplies to the shared views: its open documents in a facility scope (None for
-    all), its parties' credit, and its parties."""
+    all), its parties' credit, and its parties. Documents and credit take an `as_of` month-end,
+    which only the customer side reads (#388)."""
 
     party_label: str
     source: SourceType
     documents: Callable[..., Awaitable[list[Document]]]
-    credit: Callable[[AsyncSession, Sequence[int]], Awaitable[dict[int, Decimal]]]
+    credit: Callable[..., Awaitable[dict[int, Decimal]]]
     parties: Callable[[AsyncSession, Sequence[int]], Awaitable[dict[int, Party]]]
     #: The party's payments received since a date, for the statement (FR-023).
     recent_payments: Callable[[AsyncSession, int, datetime], Awaitable[list[dict[str, Any]]]]
@@ -192,9 +193,12 @@ async def _invoices_by_order(db: AsyncSession, order_ids: Sequence[int]) -> dict
 
 
 async def _customer_documents(
-    db: AsyncSession, *, facility: int | None, party: int | None = None
+    db: AsyncSession, *, facility: int | None, party: int | None = None, as_of: date | None = None
 ) -> list[Document]:
-    """Open credit orders (FR-007), from the one selector the credit check also reads."""
+    """Open credit orders (FR-007), from the one selector the credit check also reads; at a past
+    month-end, those its snapshot stores."""
+    if as_of is not None:
+        return await _customer_documents_at(db, as_of, facility=facility, party=party)
     orders = await sales_order_service.open_credit_orders(db, customer=party, facility=facility)
     linked = await _invoices_by_order(db, [order.sales_order_id for order, _ in orders])
     codes = await _facility_codes(db, {order.facility for order, _ in orders})
@@ -220,10 +224,64 @@ async def _customer_documents(
     ]
 
 
-async def _customer_credit(db: AsyncSession, customer_ids: Sequence[int]) -> dict[int, Decimal]:
-    """Each customer's payments' amounts left to apply, change counted as used (FR-005a)."""
+async def _customer_documents_at(
+    db: AsyncSession, day: date, *, facility: int | None, party: int | None
+) -> list[Document]:
+    """The open credit orders stored for month-end `day`, read as the analytics receivable reads
+    them (spec 038, research R8), so the balances equal `POST /analytics/query`'s (#388).
+
+    A month-end stores each order's balance, not how it got there: `total` is the balance, and
+    `deductions` and `applied` are 0. The summary reads only the balance, dates and due date.
+    """
+    from app.services.analytics import balances  # it imports this module
+
+    found = (await balances.receivables_at(db, [day], facility))[day]
+    if party is not None:
+        found = [order for order in found if order.party == party]
+    ids = [order.id for order in found]
+    orders: dict[int, Any] = {}
+    if ids:
+        rows = await db.execute(
+            select(
+                SalesOrder.sales_order_id, SalesOrder.serial, SalesOrder.date, SalesOrder.currency
+            ).where(SalesOrder.sales_order_id.in_(ids))
+        )
+        orders = {row.sales_order_id: row for row in rows.all()}
+    codes = await _facility_codes(db, {order.facility for order in found if order.facility})
+    zero = Decimal('0.00')
+    return [
+        Document(
+            id=order.id,
+            party=order.party,
+            serial=orders[order.id].serial,
+            date=orders[order.id].date,
+            due_date=order.due_date,
+            facility=order.facility,
+            facility_code=codes.get(order.facility),
+            salesperson=order.salesperson,
+            linked=(),
+            currency=CurrencyCode(orders[order.id].currency),
+            exchange_rate=order.exchange_rate,
+            total=order.balance,
+            deductions=zero,
+            applied=zero,
+            balance=order.balance,
+        )
+        for order in found
+    ]
+
+
+async def _customer_credit(
+    db: AsyncSession, customer_ids: Sequence[int], as_of: date | None = None
+) -> dict[int, Decimal]:
+    """Each customer's payments' amounts left to apply, change counted as used (FR-005a); at the
+    end of `as_of` when given (#388)."""
     credit: dict[int, Decimal] = {}
-    for payment in await customer_payment_service.payments_with_credit(db, customers=customer_ids):
+    at = None if as_of is None else datetime.combine(as_of, time(23, 59, 59))
+    payments = await customer_payment_service.payments_with_credit(
+        db, customers=customer_ids, as_of=at
+    )
+    for payment in payments:
         credit[payment.customer] = credit.get(payment.customer, Decimal(0)) + payment.unapplied
     return {customer: amount.quantize(totals.CENTS) for customer, amount in credit.items()}
 
@@ -305,9 +363,10 @@ CUSTOMERS = Side(
 
 
 async def _supplier_documents(
-    db: AsyncSession, *, facility: int | None, party: int | None = None
+    db: AsyncSession, *, facility: int | None, party: int | None = None, as_of: None = None
 ) -> list[Document]:
-    """Open POs (FR-008). POs have no facility, so the supplier side is company-wide (FR-019)."""
+    """Open POs (FR-008). POs have no facility, so the supplier side is company-wide (FR-019).
+    Payables exist only now: no `as_of`."""
     rows = await supplier_payment_service.open_purchase_orders(db, supplier=party)
     suppliers = {row['order'].supplier for row in rows}
     credit_days: dict[int, int] = {}
@@ -339,7 +398,9 @@ async def _supplier_documents(
     ]
 
 
-async def _supplier_credit(db: AsyncSession, supplier_ids: Sequence[int]) -> dict[int, Decimal]:
+async def _supplier_credit(
+    db: AsyncSession, supplier_ids: Sequence[int], as_of: None = None
+) -> dict[int, Decimal]:
     credit = await supplier_payment_service.credit_by_supplier(db, supplier_ids)
     return {supplier: amount.quantize(totals.CENTS) for supplier, amount in credit.items()}
 
@@ -440,8 +501,10 @@ async def _rows(
     *,
     scoped: bool,
     parties: Sequence[int] = (),
+    as_of: date | None = None,
 ) -> dict[int, dict[str, Any]]:
     """Each party's summary row from its documents in scope; `parties` get a row even with none.
+    With `as_of`, the documents are that month-end's, aged and credited at its end (#388).
 
     Utilization reads what the party owes across every facility (FR-015), so a scoped view loads the
     parties' documents once more without the facility filter.
@@ -453,12 +516,12 @@ async def _rows(
     owed_company = _owed_by_party(documents)
     if scoped and ids:
         everywhere = await side.documents(
-            db, facility=None, party=ids[0] if len(ids) == 1 else None
+            db, facility=None, party=ids[0] if len(ids) == 1 else None, as_of=as_of
         )
         owed_company = _owed_by_party(everywhere)
     found = await side.parties(db, ids)
-    credit = await side.credit(db, ids)
-    today = local_now().date()
+    credit = await side.credit(db, ids, as_of)
+    today = as_of or local_now().date()
     return {
         party_id: _party_row(
             found[party_id],
@@ -493,10 +556,14 @@ async def summary(
     sort: str = 'owed',
     skip: int = 0,
     limit: int = 50,
+    as_of: date | None = None,
 ) -> dict[str, Any]:
-    """One row per party with an open document in scope (FR-014, FR-016), and the column totals."""
-    documents = await side.documents(db, facility=facility, party=party)
-    rows = list((await _rows(db, side, documents, scoped=facility is not None)).values())
+    """One row per party with an open document in scope (FR-014, FR-016), and the column totals.
+    `as_of` is a stored month-end to read instead of now (#388)."""
+    documents = await side.documents(db, facility=facility, party=party, as_of=as_of)
+    rows = list(
+        (await _rows(db, side, documents, scoped=facility is not None, as_of=as_of)).values()
+    )
     if overdue:
         rows = [row for row in rows if row['overdue'] > 0]
     if sales_agent is not None:
@@ -545,15 +612,18 @@ def _document_row(
 
 
 async def detail(
-    db: AsyncSession, side: Side, party_id: int, *, facility: int | None
+    db: AsyncSession, side: Side, party_id: int, *, facility: int | None, as_of: date | None = None
 ) -> dict[str, Any]:
     """A party's summary and open documents in scope, oldest due first, those without a due date
-    last (FR-017). 404 when the party doesn't exist; a zero summary when nothing is open."""
-    documents = await side.documents(db, facility=facility, party=party_id)
-    rows = await _rows(db, side, documents, scoped=facility is not None, parties=[party_id])
+    last (FR-017). 404 when the party doesn't exist; a zero summary when nothing is open. `as_of`
+    is a stored month-end to read instead of now (#388)."""
+    documents = await side.documents(db, facility=facility, party=party_id, as_of=as_of)
+    rows = await _rows(
+        db, side, documents, scoped=facility is not None, parties=[party_id], as_of=as_of
+    )
     if party_id not in rows:
         raise not_found(side.party_label.lower(), party_id)
-    today = local_now().date()
+    today = as_of or local_now().date()
     documents = sorted(
         documents, key=lambda d: (d.due_date is None, d.due_date or datetime.min, d.id)
     )

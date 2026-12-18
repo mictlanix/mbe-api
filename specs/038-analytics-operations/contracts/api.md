@@ -298,14 +298,15 @@ AnalyticsCustomerResponse:
   orders_per_month: Decimal | None
   credit_limit: Decimal | None
   credit_utilization: Decimal | None
+  owed_company: Decimal | None
 ```
 
-- **Sections:** each section is the same response the query route gives for its definition, which it echoes with the customer's filter forced. `sales` holds `net_sales` and `refunds`, `collected` (spec 037's payments; payments family) and `gross_margin` and `margin_pct` (cost), with the previous period. `receivable` holds `receivable`, `receivable_current` and `receivable_overdue` now (start = end = today), by `aging_bucket`. `top_products` is `net_sales` by product, the top 10 by `-net_sales`.
+- **Sections:** each section is the same response the query route gives for its definition, which it echoes with the customer's filter forced. `sales` holds `net_sales` and `refunds`, `collected` (spec 037's payments; payments family) and `gross_margin` and `margin_pct` (cost), with the previous period. `receivable` holds `receivable`, `receivable_current` and `receivable_overdue` at `end`, by `aging_bucket`: now (start = end = today) when `end` is today or later, else the stored month-end on or before `end` (start = end = that month-end), the query's rule (#388). When that month-end is before 2025-01-31 the section and the credit figures are null. `top_products` is `net_sales` by product, the top 10 by `-net_sales`.
 - **Missing families:** a section is null when the caller lacks its family. Without the payments family `collected` is absent from `sales`; without cost the margin measures are. The route needs the sales or the receivables family (`auth.forbidden` otherwise).
 - **Purchase frequency:** over the 12 months up to `end` (from the day after the same date a year earlier): `orders_per_month` is the `orders` measure ÷ 12, two decimals, and `last_purchase` the latest confirmation of an order it counts, null when none. Both need the sales family.
-- **Credit:** `credit_limit` and `credit_utilization` are spec 033's summary for the customer (utilization reads what the customer owes across every facility; null without a limit). Receivables family.
+- **Credit:** `credit_limit`, `credit_utilization` and `owed_company` are spec 033's summary for the customer, at the `receivable` section's moment (`GET /accounts-receivable?as_of=`). Credit is company-wide (#388): the limit is one per customer, not per facility, and utilization reads `owed_company`, what the customer owes across every facility, null without a limit. For a facility-scoped reader the `receivable` section stays the facility's, so `owed_company` is the balance to show beside the utilization. Receivables family.
 - **Unknown customer:** `resource.not_found`.
-- **Export:** `AnalyticsExportRequest.customer` takes `AnalyticsCustomerRequest`. The file has one line per section row and measure: `section`, `row` (the keys' labels joined by " / ", `(others)` or `TOTAL`), `measure`, `value`, `comparison`; then `customer` lines for `last_purchase`, `orders_per_month`, `credit_limit` and `credit_utilization`, as far as the families allow.
+- **Export:** `AnalyticsExportRequest.customer` takes `AnalyticsCustomerRequest`. The file has one line per section row and measure: `section`, `row` (the keys' labels joined by " / ", `(others)` or `TOTAL`), `measure`, `value`, `comparison`; then `customer` lines for `last_purchase`, `orders_per_month`, `credit_limit`, `credit_utilization` and `owed_company`, as far as the families allow.
 - **Facility scope:** a customer whose orders are all outside the caller's facility scope still opens, but every figure is scoped. Asking for another facility explicitly is refused as in spec 037.
 
 ## Saved views

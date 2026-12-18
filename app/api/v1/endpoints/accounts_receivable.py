@@ -5,12 +5,14 @@ administrator or hold SearchCreditsFromAllStores (101), which the current system
 checks: its AR screen shows every facility to everyone.
 """
 
+from datetime import date
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import rendering
+from app.core.clock import local_now
 from app.core.deps import CurrentUser, can_see_every_facility, require_privilege
 from app.core.error_codes import ErrorCode
 from app.core.errors import DomainError
@@ -32,6 +34,7 @@ from app.services import (
     print_contexts,
     totals,
 )
+from app.services.analytics import engine
 
 router = APIRouter()
 
@@ -73,10 +76,19 @@ async def list_accounts_receivable(
     sort: Literal['owed', 'overdue', 'oldest'] = Query('owed'),
     skip: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=200),
+    as_of: date | None = Query(
+        None,
+        description='The balances at the end of this day, as `POST /analytics/query` reads a '
+        'receivable: today (or a later day) is live; an earlier day reads the stored month-end on '
+        "or before it, which the response's `as_of` names. A month-end before 2025-01-31 is "
+        '`analytics.before_history`.',
+    ),
     current: CurrentUser = Depends(_READ),
     db: AsyncSession = Depends(get_db),
 ) -> AccountsSummaryResponse:
     scope = await _scope(db, current, facility)
+    today = local_now().date()
+    moment = today if as_of is None else engine.receivable_moment(as_of, today)
     result = await accounts_service.summary(
         db,
         accounts_service.CUSTOMERS,
@@ -87,9 +99,10 @@ async def list_accounts_receivable(
         sort=sort,
         skip=skip,
         limit=limit,
+        as_of=None if moment == today else moment,
     )
     return AccountsSummaryResponse(
-        **result, scope=AccountScope(facility=scope, all_facilities=scope is None)
+        **result, scope=AccountScope(facility=scope, all_facilities=scope is None), as_of=moment
     )
 
 

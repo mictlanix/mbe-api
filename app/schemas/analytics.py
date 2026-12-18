@@ -734,8 +734,9 @@ class AnalyticsCustomerResponse(BaseModel):
         'period, with the previous period. Null without the sales family.'
     )
     receivable: AnalyticsQueryResponse | None = Field(
-        description='Receivable, current and overdue now, by aging bucket. Null without the '
-        'receivables family.'
+        description='Receivable, current and overdue at end, by aging bucket: now when end is '
+        'today or later, else the stored month-end on or before end, which the definition shows. '
+        'Null without the receivables family or when end is before 2025-01-31.'
     )
     top_products: AnalyticsQueryResponse | None = Field(
         description='The ten products with the most net sales in the period. Null without the '
@@ -747,10 +748,18 @@ class AnalyticsCustomerResponse(BaseModel):
     orders_per_month: Decimal | None = Field(
         description='Orders in the 12 months up to end ÷ 12, two decimals. Sales family.'
     )
-    credit_limit: Decimal | None = Field(description="Spec 033's. Receivables family.")
-    credit_utilization: Decimal | None = Field(
-        description="Spec 033's: owed across every facility ÷ the limit; null without a limit. "
+    credit_limit: Decimal | None = Field(
+        description="Spec 033's: the customer's one limit, company-wide, not per facility. "
         'Receivables family.'
+    )
+    credit_utilization: Decimal | None = Field(
+        description="Spec 033's: owed_company ÷ the limit, company-wide whatever the facility "
+        "scope; null without a limit. At the receivable section's moment. Receivables family."
+    )
+    owed_company: Decimal | None = Field(
+        description="Spec 033's: what the customer owes across every facility at the receivable "
+        "section's moment, the balance credit_utilization reads. A facility-scoped receivable "
+        'can be less. Receivables family.'
     )
 
 
