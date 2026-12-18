@@ -10,14 +10,22 @@ from datetime import date, datetime, time, timedelta
 from sqlalchemy import Date, Integer, String, func, literal
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.expression import ColumnElement, FunctionElement, cast, literal_column
+from sqlalchemy.sql.visitors import InternalTraversal
 
 from app.schemas.analytics import Grain
 
 
 class period_start(FunctionElement):  # noqa: N801  (a SQL function, named like one)
-    """The first day of the grain's period holding the column's value, as a date."""
+    """The first day of the grain's period holding the column's value, as a date.
+
+    The grain is part of the cache key: without it, every grain shares the compiled SQL of the
+    first one the engine ran (#386)."""
 
     type = Date()
+    _traverse_internals = [
+        *FunctionElement._traverse_internals,
+        ('grain', InternalTraversal.dp_string),
+    ]
     inherit_cache = True
 
     def __init__(self, grain: Grain, column: ColumnElement) -> None:
