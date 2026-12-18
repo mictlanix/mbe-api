@@ -182,9 +182,10 @@ AnalyticsDetailRequest:
   filters: [AnalyticsFilter, ...]
   flag: DetailFlag | None  # overdue (orders) | below_cost, without_cost (lines, cost privilege) | collected, paid_out, store_credit (payments)
   vat: VatTreatment
-  sort: str | None         # date | amount | document; "-" = descending (default -date)
+  sort: str | None         # date | amount | document; "-" = descending (default -date); spec 038 adds stock's own
   skip: int
   limit: int               # 1-100, default 20
+  search: str | None       # spec 038, #387: stock only
   price_change_pct: int | None  # spec 038: whole percent, default 10; purchases' price_change flag
 
 AnalyticsDetailResponse:

@@ -10,8 +10,10 @@ from datetime import datetime
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.product import Product
 from app.services.analytics import cache
 from tests.integration.analytics_seed import L, sale
 from tests.integration.detail_export import assert_export_matches
@@ -377,3 +379,125 @@ async def test_stock_and_movements_export_what_the_detail_shows(
 
     assert (stock['warehouse'], stock['on_hand'], stock['value']) == (str(W), '5.0000', '10.00')
     assert (moved[0]['source'], moved[0]['quantity']) == ('sales_order', '-4.0000')
+
+
+# ── #387: search, flags, sorts and labels ─────────────────────────────────────
+
+
+async def test_the_stock_detail_searches_as_the_products_search_does(
+    client: AsyncClient, db: AsyncSession
+) -> None:
+    """Code or name containing the text, any case, or the exact barcode: a partial barcode is
+    noise. The sums follow the search."""
+    hammer = await _product(db, 'HAM-01', ('3', START))
+    drill = await _product(db, 'DRL-02', ('5', START))
+    await db.execute(
+        update(Product)
+        .where(Product.product_id == drill)
+        .values(name='Taladro inalámbrico', bar_code='7501234567890')
+    )
+    await db.commit()
+
+    def found(body: dict) -> set[int]:
+        return {item['product'] for item in body['items']}
+
+    by_code = await _detail(client, 'stock', search='ham-')
+    assert found(by_code) == {hammer}
+    assert by_code['total'] == 1 and by_code['sums']['quantity'] == '3.0000'
+    assert found(await _detail(client, 'stock', search='TALADRO')) == {drill}
+    assert found(await _detail(client, 'stock', search='7501234567890 ')) == {drill}
+    assert found(await _detail(client, 'stock', search='750123')) == set()
+    assert found(await _detail(client, 'stock', search='Producto HAM')) == {hammer}
+
+    refused = await client.post(
+        '/api/v1/analytics/detail', json={'kind': 'movements', **JUNE, 'search': 'HAM'}
+    )
+    assert refused.status_code == 422
+    assert refused.json()['detail'][0]['type'] == 'analytics_search_kind'
+
+
+async def test_each_stock_item_carries_the_flags_that_select_it(
+    client: AsyncClient, db: AsyncSession, restock: dict[str, int], aging: dict[str, int]
+) -> None:
+    """An item's flags are exactly the flag lists it appears in, at the default options."""
+    uncosted = await _product(db, 'UC', ('3', START))
+    await cost(db, aging['day_180'], '2.5')
+    await cost(db, restock['at_point'], '1')
+    products = [*restock.values(), *aging.values(), uncosted]
+    filters = [{'dimension': 'product', 'values': [str(p) for p in products]}]
+
+    everything = await _detail(client, 'stock', filters=filters)
+    flags = {item['product']: item['figures']['flags'] for item in everything['items']}
+    for flag in ('stock_out', 'below_reorder', 'dead', 'slow', 'uncosted'):
+        listed = await _detail(client, 'stock', filters=filters, flag=flag)
+        assert {i['product'] for i in listed['items']} == {
+            p for p, held in flags.items() if flag in held
+        }, flag
+        assert all(flag in i['figures']['flags'] for i in listed['items']), flag
+
+    assert flags[restock['out']] == ['stock_out', 'below_reorder']
+    assert flags[aging['day_180']] == ['dead']
+    assert flags[uncosted] == ['dead', 'uncosted']
+    assert flags[restock['at_point']] == []
+
+
+async def test_the_stock_detail_sorts_by_value_cover_suggested_and_name(
+    client: AsyncClient, db: AsyncSession
+) -> None:
+    """Over every pair before the page is cut; a null (uncosted, no sales) sorts last."""
+    sold = ('-30', IN_JUNE, T.SALES_ORDER)
+    a = await _product(db, 'SA', ('40', START), sold)  # 10 on hand, cover 30 days
+    b = await _product(db, 'SB', ('50', START), sold)  # 20 on hand, cover 60 days
+    c = await _product(db, 'SC', ('7', START))  # no sales: no cover, uncosted
+    await cost(db, a, '5')  # value 50
+    await cost(db, b, '1')  # value 20
+    await db.execute(update(Product).where(Product.product_id == a).values(name='zeta'))
+    await db.execute(update(Product).where(Product.product_id == b).values(name='Alfa'))
+    await db.execute(update(Product).where(Product.product_id == c).values(name='beta'))
+    await db.commit()
+    filters = [{'dimension': 'product', 'values': [str(a), str(b), str(c)]}]
+
+    async def order(sort: str, **page: int) -> list[int]:
+        body = await _detail(client, 'stock', filters=filters, sort=sort, **page)
+        return [item['product'] for item in body['items']]
+
+    assert await order('-value') == [a, b, c]
+    assert await order('value') == [b, a, c]
+    assert await order('cover') == [a, b, c]
+    assert await order('-cover') == [b, a, c]
+    # Reorder point 30 × 37 ÷ 90 ≈ 12.3: a needs 3; b and c none, so they keep the code order.
+    assert await order('-suggested') == [a, b, c]
+    assert await order('name') == [b, c, a]  # case-insensitive
+    assert await order('-name') == [a, c, b]
+    assert await order('-value', skip=1, limit=1) == [b]
+
+    refused = await client.post(
+        '/api/v1/analytics/detail', json={'kind': 'movements', **JUNE, 'sort': 'value'}
+    )
+    assert assert_problem(refused, 422, 'analytics.sort_invalid')['params'] == {'sort': 'value'}
+
+
+async def test_movement_types_and_facilities_are_labelled_by_name(
+    client: AsyncClient, db: AsyncSession
+) -> None:
+    """The key stays the drill value; only the label is a name."""
+    m = await _product(db, 'LB', ('9', datetime(2026, 6, 2)), ('-4', IN_JUNE, T.SALES_ORDER))
+
+    response = await client.post(
+        '/api/v1/analytics/query',
+        json={
+            'measures': ['units_in'],
+            'dimensions': ['facility', 'movement_type'],
+            'filters': [{'dimension': 'product', 'values': [str(m)]}],
+            **JUNE,
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    keys = {
+        tuple((k['value'], k['label']) for k in row['keys']) for row in response.json()['rows']
+    }
+    assert keys == {
+        (('1', 'Matriz'), (str(int(T.INVENTORY_ADJUSTMENT)), 'inventory_adjustment')),
+        (('1', 'Matriz'), (str(int(T.SALES_ORDER)), 'sales_order')),
+    }

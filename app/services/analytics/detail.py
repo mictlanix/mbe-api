@@ -41,7 +41,13 @@ from app.schemas.analytics import (
     StockOptions,
     VatTreatment,
 )
-from app.services import accounts_service, kardex_service, sales_order_service, totals
+from app.services import (
+    accounts_service,
+    kardex_service,
+    product_service,
+    sales_order_service,
+    totals,
+)
 from app.services.analytics import balances, commissions, engine, facts
 from app.services.analytics.catalog import DIMENSIONS, Availability, Fact, Family
 from app.services.analytics.sql import period_bounds
@@ -112,17 +118,23 @@ STOCK_FLAGS = {
     DetailFlag.UNCOSTED: lambda pair: pair.uncosted,
 }
 SORTS = {'date', 'amount', 'document'}
+#: The stock detail's own sorts, besides the three every kind takes (#387).
+STOCK_SORTS = {'value', 'cover', 'suggested', 'name'}
 
 
-def parse_sort(sort: str | None) -> tuple[str, bool]:
+def parse_sort(sort: str | None, kind: DetailKind | None = None) -> tuple[str, bool]:
     """`(column, descending)`; the default is the newest first."""
     if sort is None:
         return 'date', True
     name = sort.removeprefix('-')
-    if name not in SORTS:
-        raise DomainError(
-            ErrorCode.ANALYTICS_SORT_INVALID, 'Sort by date, amount or document', {'sort': sort}
+    stock = kind is DetailKind.STOCK
+    if name not in SORTS and not (stock and name in STOCK_SORTS):
+        message = (
+            'Sort by date, amount, document, value, cover, suggested or name'
+            if stock
+            else 'Sort by date, amount or document'
         )
+        raise DomainError(ErrorCode.ANALYTICS_SORT_INVALID, message, {'sort': sort})
     return name, sort.startswith('-')
 
 
@@ -157,7 +169,8 @@ async def check(
                 f'{request.kind.value} cannot be filtered by {item.dimension.value}',
                 {'measure': KIND_MEASURE[request.kind].value, 'dimension': item.dimension.value},
             )
-    parse_sort(request.sort)
+    if parse_sort(request.sort, request.kind)[0] == 'value' and not cost:
+        raise engine.family_forbidden(Family.COST)
     facility = await engine.resolve_scope(db, current, request.facility)
     await engine.check_facility_filters(db, current, engine.parse_filters(request.filters))
     if request.kind is DetailKind.COMMISSION_LINES:
@@ -472,6 +485,20 @@ def _stock_figures(pair: balances.Pair) -> dict[str, str | None]:
     }
 
 
+def _stock_flags(pair: balances.Pair) -> list[DetailFlag]:
+    return [flag for flag, selects in STOCK_FLAGS.items() if selects(pair)]
+
+
+async def _searched(db: AsyncSession, search: str) -> set[int]:
+    """The products the products search finds for `search` (#387)."""
+    query = product_service._apply_product_filters(
+        select(Product.product_id), search=search, label=None, status=None, stockable=None,
+        salable=None, purchasable=None, perishable=None, seriable=None, invoiceable=None,
+        supplier=None,
+    )  # fmt: skip
+    return set((await db.execute(query)).scalars())
+
+
 async def _stock(
     db: AsyncSession,
     request: AnalyticsDetailRequest,
@@ -492,10 +519,12 @@ async def _stock(
         options=options,
     )
     keep = STOCK_FLAGS.get(request.flag) if request.flag is not None else None
+    searched = await _searched(db, request.search) if request.search else None
     pairs = [
         pair
         for pair in found.pairs[moment]
         if (keep(pair) if keep is not None else any(balances.columns(pair, options).values()))
+        and (searched is None or pair.product in searched)
     ]
     info = found.products
 
@@ -503,10 +532,20 @@ async def _stock(
         return info.get(pair.product, balances.ProductInfo()).code or ''
 
     # Sorted by code and warehouse, then stably by the requested column, null last: `date` is the
-    # last movement, `amount` the on hand, `document` the product code.
-    name, descending = parse_sort(request.sort)
+    # last movement, `amount` the on hand, `document` the product code, `value` null when
+    # uncosted, `cover` null without sales. Every pair is in memory, so the page is cut after.
+    name, descending = parse_sort(request.sort, request.kind)
     pairs.sort(key=lambda pair: (code(pair), pair.warehouse))
-    value = {'date': lambda p: p.last, 'amount': lambda p: p.on_hand, 'document': code}[name]
+    value = {
+        'date': lambda p: p.last,
+        'amount': lambda p: p.on_hand,
+        'document': code,
+        'value': lambda p: p.value_c if p.cost is not None else None,
+        'cover': lambda p: p.cover,
+        'suggested': lambda p: p.suggested,
+        'name': lambda p: (info.get(p.product, balances.ProductInfo()).name or '').casefold()
+        or None,
+    }[name]
     present = sorted((p for p in pairs if value(p) is not None), key=value, reverse=descending)
     pairs = present + [p for p in pairs if value(p) is None]
     shown = pairs if everything else pairs[request.skip : request.skip + request.limit]
@@ -517,7 +556,8 @@ async def _stock(
             product_code=info.get(pair.product, balances.ProductInfo()).code,
             product_name=info.get(pair.product, balances.ProductInfo()).name,
             quantity=engine.quantity(pair.on_hand), cost=pair.cost, payment_method=None,
-            warehouse=pair.warehouse, figures=AnalyticsDetailFigures(values=_stock_figures(pair)),
+            warehouse=pair.warehouse,
+            figures=AnalyticsDetailFigures(values=_stock_figures(pair), flags=_stock_flags(pair)),
         )
         for pair in shown
     ]  # fmt: skip
