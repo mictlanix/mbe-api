@@ -117,6 +117,7 @@ Units follow spec 037: money, quantity, count, ratio, days. "Cost" marks a sensi
 | `stock_cost_coverage` | ratio | balance | ✓ | costed pairs with stock ÷ pairs with stock |
 | `uncosted_quantity` | quantity | balance | | On hand of pairs with stock whose cost is ≤ 0 or ≥ the placeholder (FR-105) |
 | `units_in`, `units_out` | quantity | flow | | Σ positive and −Σ negative ledger quantities |
+| `units_in_value`, `units_out_value` | money | flow | ✓ | The same quantities × current cost (#387); an uncosted product adds none |
 | `movement_documents` | count | flow | | Distinct (source, reference) |
 | `sales_velocity` | quantity | balance | | units out by sale over `velocity_days` ÷ `velocity_days` (R5) |
 | `days_of_cover` | days | balance | | available ÷ velocity |
@@ -177,7 +178,7 @@ Units follow spec 037: money, quantity, count, ratio, days. "Cost" marks a sensi
 
 | Key | Applies to | Values |
 |---|---|---|
-| `warehouse` | stock, stock_today, movement, purchase_line | warehouse id |
+| `warehouse` | stock, stock_today, movement, purchase_line; sale_line, refund_line (the line's, #387) | warehouse id |
 | `movement_type` | movement | `TransactionType` |
 | `supplier` | stock, stock_today, movement (the product's); purchase_line, payable (the PO's) | supplier id |
 | `aging_bucket` | receivable, payable | current, 1-30, 31-60, 61-90, 90+ |

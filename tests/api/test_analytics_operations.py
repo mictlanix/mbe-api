@@ -395,10 +395,12 @@ async def test_the_customer_export_gives_the_responses_figures(
 #: Measures the catalog marks sensitive, read from it so a new one is swept without editing this.
 SENSITIVE = {key.value for key, measure in MEASURES.items() if measure.sensitive}
 #: Item fields that are cost anywhere they appear (detail items, kardex).
-COST_FIELDS = {'cost', 'margin', 'unit_cost'}
+COST_FIELDS = {
+    'cost', 'margin', 'unit_cost', 'movement_value', 'opening_value', 'closing_value',
+}  # fmt: skip
 #: The XLSX headers of the same: sensitive measure labels and the cost columns.
 SENSITIVE_LABELS = {MEASURES[MeasureKey(k)].label for k in SENSITIVE} | {
-    'Costo', 'Margen', 'Costo unitario',
+    'Costo', 'Margen', 'Costo unitario', 'Valor del movimiento', 'Valor inicial', 'Valor final',
 }  # fmt: skip
 #: Where `value` is a stock pair's value at current cost (and nowhere else: a dashboard tile's or
 #: the customer 360 export's `value` is what the caller may see).

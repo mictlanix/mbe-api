@@ -143,7 +143,7 @@ async def test_the_kardex_exports_every_entry(client: AsyncClient, ledger: int) 
     lines = response.content.decode('utf-8-sig').splitlines()
     assert lines[0].split(',') == [
         'date', 'movement_type', 'source', 'reference', 'document_id', 'quantity', 'balance',
-        'value',
+        'value', 'movement_value',
     ]  # fmt: skip
     assert len(lines) == 1 + 6 + 1  # skip and limit are ignored; a TOTAL row closes it
-    assert lines[-1].split(',')[-2] == '25.0000'
+    assert lines[-1].split(',')[-3] == '25.0000'
