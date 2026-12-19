@@ -43,6 +43,7 @@ from app.schemas.analytics import (
     StockOptions,
     VatTreatment,
 )
+from app.services import accounts_service, kardex_service
 from app.services.analytics import facts
 from app.services.analytics.catalog import (
     BALANCE_FACTS,
@@ -673,6 +674,8 @@ def derive(
         MeasureKey.UNCOSTED_QUANTITY: quantity(sums.get('stock.uncosted_qty', 0) or 0),
         MeasureKey.UNITS_IN: quantity(sums.get('movement.units_in', 0) or 0),
         MeasureKey.UNITS_OUT: quantity(sums.get('movement.units_out', 0) or 0),
+        MeasureKey.UNITS_IN_VALUE: money(get('movement.in_value_c')),
+        MeasureKey.UNITS_OUT_VALUE: money(get('movement.out_value_c')),
         MeasureKey.MOVEMENT_DOCUMENTS: Decimal(get('movement.documents')),
         # Spec 038: commissions (research R11)
         MeasureKey.COMMISSION: money(get('commission.commission_c')),
@@ -885,7 +888,7 @@ async def resolve_labels(
             continue
         match dimension:
             case DimensionKey.FACILITY:
-                rows = select(Facility.facility_id, Facility.code).where(
+                rows = select(Facility.facility_id, Facility.name).where(
                     Facility.facility_id.in_(ids)
                 )
             case DimensionKey.POINT_OF_SALE:
@@ -938,6 +941,8 @@ def key_label(
                 return str(value)
         case DimensionKey.CASH_SESSION:
             return f'#{value}'
+        case DimensionKey.MOVEMENT_TYPE:
+            return kardex_service.source_name(value)
     return str(value)
 
 
@@ -990,7 +995,12 @@ def order_rows(
 
     def value(item: tuple[Key, dict[str, Decimal | None]]) -> Any:
         key, values = item
-        return key[dimensions.index(name)] if name in dimensions else values.get(name)
+        if name not in dimensions:
+            return values.get(name)
+        found = key[dimensions.index(name)]
+        if name == DimensionKey.AGING_BUCKET and found is not None:
+            return accounts_service.BUCKETS.index(found)  # current, 1-30, …, 90+
+        return found
 
     present = sorted((i for i in items if value(i) is not None), key=lambda i: _tiebreak(i[0]))
     present.sort(key=value, reverse=sort.startswith('-'))  # stable: ties keep the key order
@@ -1200,6 +1210,11 @@ async def assemble(db: AsyncSession, prepared: Prepared, found: Found) -> Analyt
 
     base, total_slice, *before = _slices(prepared)
     merged = merged_of(base, width)
+    if dimensions == (DimensionKey.AGING_BUCKET,):  # every bucket the filters keep, empty ones 0
+        kept = prepared.filters.get(DimensionKey.AGING_BUCKET, accounts_service.BUCKETS)
+        for name in accounts_service.BUCKETS:
+            if name in kept:
+                merged.sums.setdefault((name,), {})
     total_sums = merged_of(total_slice, 0).sums.get((), {})
 
     # A balance measure by date shares within its bucket's moment: the totals of each moment.

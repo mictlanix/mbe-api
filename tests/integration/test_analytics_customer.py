@@ -155,7 +155,8 @@ async def test_up_to_today_the_receivable_is_now_by_bucket_and_equals_spec_033(
     buckets = {
         row['keys'][0]['value']: Decimal(row['values']['receivable']) for row in receivable['rows']
     }
-    assert buckets == {name: value for name, value in summary['buckets'].items() if value}
+    assert buckets == summary['buckets'], 'every bucket, empty ones 0 (#388)'
+    assert list(buckets) == ['current', '1-30', '31-60', '61-90', '90+']
 
 
 async def test_top_products_are_the_customers_ten_best(
@@ -165,7 +166,9 @@ async def test_top_products_are_the_customers_ten_best(
 
     assert top['definition']['dimensions'] == ['product']
     assert (top['definition']['top'], top['definition']['sort']) == (10, '-net_sales')
-    assert [row['keys'][0]['value'] for row in top['rows']] == ['1', '2']
+    assert top['definition']['measures'] == ['net_sales', 'units']
+    units = {row['keys'][0]['value']: row['values']['units'] for row in top['rows']}
+    assert units == {'1': '1.0000', '2': '1.0000'}, '2 sold − 1 refunded; 1 sold (#388)'
 
 
 # ── Customer figures ──────────────────────────────────────────────────────────
@@ -179,6 +182,7 @@ async def test_last_purchase_and_frequency_cover_the_12_months_before_end(
     # May 10, January 15 and 2025-06-01; 2025-05-31 is a day too early.
     assert body['last_purchase'] == LAST.isoformat()
     assert Decimal(body['orders_per_month']) == Decimal('0.25')
+    assert Decimal(body['days_between_orders']) == Decimal('121.67'), '365 days ÷ 3 orders'
 
     earlier = await _customer(client, start='2026-02-01', end='2026-04-30')
     assert earlier['last_purchase'] == '2026-01-15T00:00:00'
@@ -191,6 +195,20 @@ async def test_no_purchase_in_the_12_months_gives_null_and_zero(
 
     assert body['last_purchase'] is None
     assert Decimal(body['orders_per_month']) == 0
+    assert body['days_between_orders'] is None
+
+
+async def test_days_between_orders_need_two_orders(
+    client: AsyncClient, book: dict[str, int]
+) -> None:
+    body = await _customer(client, start='2025-06-01', end='2025-06-30')
+
+    assert Decimal(body['orders_per_month']) == Decimal('0.17'), 'May 31 and June 1, 2025'
+    assert Decimal(body['days_between_orders']) == Decimal('182.50'), '365 days ÷ 2 orders'
+
+    body = await _customer(client, start='2025-05-01', end='2025-05-31')  # May 31 only
+    assert Decimal(body['orders_per_month']) == Decimal('0.08')
+    assert body['days_between_orders'] is None
 
 
 async def test_credit_limit_and_utilization_are_spec_033s(

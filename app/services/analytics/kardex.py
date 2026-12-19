@@ -11,7 +11,7 @@ from datetime import datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.clock import local_now
@@ -70,9 +70,14 @@ async def read(
             )
         ).scalar_one()
     )
-    total, moved = (
+    total, moved, units_in, units_out = (
         await db.execute(
-            select(func.count(), func.coalesce(func.sum(entry.quantity), 0)).where(*in_range)
+            select(
+                func.count(),
+                func.coalesce(func.sum(entry.quantity), 0),
+                func.coalesce(func.sum(case((entry.quantity > 0, entry.quantity), else_=0)), 0),
+                func.coalesce(func.sum(case((entry.quantity < 0, -entry.quantity), else_=0)), 0),
+            ).where(*in_range)
         )
     ).one()
     skip = 0 if everything else request.skip
@@ -97,6 +102,12 @@ async def read(
     # The name beside the id (#370). After `check` in the same session the identity map answers
     # without a query; otherwise it costs one.
     warehouse = await db.get(Warehouse, request.warehouse)
+    closing = opening + Decimal(moved)
+
+    def valued(quantity: Decimal) -> Decimal | None:
+        """At the current cost: the ledger keeps none per entry (#387)."""
+        return None if unit_cost is None else engine.money(balances.cents(quantity * unit_cost))
+
     return AnalyticsKardexResponse(
         as_of=local_now(),
         product=request.product,
@@ -115,21 +126,31 @@ async def read(
                 document_id=None if row.document is None else row.document.id,
                 quantity=row.quantity_in - row.quantity_out,
                 balance=row.balance,
-                value=None
-                if unit_cost is None
-                else engine.money(balances.cents(row.balance * unit_cost)),
+                value=valued(row.balance),
+                movement_value=valued(row.quantity_in - row.quantity_out),
             )
             for row in movements.rows
         ],
         total=total,
-        closing=opening + Decimal(moved),
+        closing=closing,
+        units_in=engine.quantity(units_in),
+        units_out=engine.quantity(units_out),
+        opening_value=valued(opening),
+        closing_value=valued(closing),
     )
 
 
 def serialize(response: AnalyticsKardexResponse, cost_visible: bool) -> dict[str, Any]:
-    """Without the cost privilege, `unit_cost` and every row's `value` are absent, not null."""
+    """Without the cost privilege, `unit_cost`, the opening and closing values and every row's
+    `value` and `movement_value` are absent, not null."""
     if cost_visible:
         return response.model_dump(mode='json')
     return response.model_dump(
-        mode='json', exclude={'unit_cost': True, 'rows': {'__all__': {'value'}}}
+        mode='json',
+        exclude={
+            'unit_cost': True,
+            'opening_value': True,
+            'closing_value': True,
+            'rows': {'__all__': {'value', 'movement_value'}},
+        },
     )

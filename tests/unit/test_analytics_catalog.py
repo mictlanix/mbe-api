@@ -48,6 +48,8 @@ def test_the_sensitive_measures_are_exactly_cost_and_margin() -> None:
         MeasureKey.SLOW_STOCK_VALUE,
         MeasureKey.TURNOVER,
         MeasureKey.DAYS_OF_INVENTORY,
+        MeasureKey.UNITS_IN_VALUE,
+        MeasureKey.UNITS_OUT_VALUE,
         MeasureKey.PURCHASE_SALE_SPREAD,
         MeasureKey.PURCHASE_SALE_SPREAD_PCT,
     }
@@ -174,6 +176,7 @@ NEW_MEASURES: dict[Family, dict[MeasureKind, set[MeasureKey]]] = {
         },
         MeasureKind.FLOW: {
             MeasureKey.UNITS_IN, MeasureKey.UNITS_OUT, MeasureKey.MOVEMENT_DOCUMENTS,
+            MeasureKey.UNITS_IN_VALUE, MeasureKey.UNITS_OUT_VALUE,
             MeasureKey.TURNOVER, MeasureKey.DAYS_OF_INVENTORY,
         },
     },
@@ -267,7 +270,11 @@ def test_the_families_open_on_exactly_research_r17s_privileges() -> None:
 
 #: data-model.md "New dimensions": the facts each one applies to.
 NEW_DIMENSIONS = {
-    DimensionKey.WAREHOUSE: {Fact.STOCK, Fact.STOCK_TODAY, Fact.MOVEMENT, Fact.PURCHASE_LINE},
+    # #387: sale and refund lines carry theirs, so turnover splits by it.
+    DimensionKey.WAREHOUSE: {
+        Fact.STOCK, Fact.STOCK_TODAY, Fact.MOVEMENT, Fact.PURCHASE_LINE, Fact.SALE_LINE,
+        Fact.REFUND_LINE,
+    },
     DimensionKey.MOVEMENT_TYPE: {Fact.MOVEMENT},
     DimensionKey.SUPPLIER: {
         Fact.STOCK, Fact.STOCK_TODAY, Fact.MOVEMENT, Fact.PURCHASE_LINE, Fact.PAYABLE,
