@@ -80,7 +80,7 @@ AnalyticsQueryRequest:
 
 AnalyticsFilter:
   dimension: DimensionKey
-  values: [str, ...]       # ids for entity dimensions, the value for brand/model/customer_type/payment_terms/weekday/hour, ISO date for date
+  values: [str, ...]       # ids for entity dimensions, the value for brand/model/customer_type/payment_terms/weekday/hour, ISO date for date; "" selects "none"
 
 AnalyticsQueryResponse:
   as_of: datetime
@@ -107,6 +107,8 @@ AnalyticsKey:
 
 **Rules:**
 - Rows add up to `totals` for every additive measure, `others` included (FR-012).
+- **"None":** a row without a value for a dimension (an order without salesperson, a customer without sales agent) has `value` null and label `(none)`; its `drill` names that dimension with `[""]`, the filter value that selects "none", so following it gives the row (#388).
+- **Aging buckets:** sorting by `aging_bucket` (the default when it is the first dimension) follows the buckets' order, `current`, `1-30`, `31-60`, `61-90`, `90+`, not the text's. Grouped by `aging_bucket` alone, every bucket the filters keep is a row, an empty one with 0 (#388).
 - Ratios on every row and on the totals are computed from their parts.
 - Without `sort`, rows are ordered by the first dimension; a date dimension sorts ascending.
 - With `top`, the sort defaults to the first measure descending.

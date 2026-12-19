@@ -502,6 +502,7 @@ def customer_table(result: AnalyticsCustomerResponse, cover: list[tuple[str, str
         figures += [
             ('last_purchase', formatted(result.last_purchase, 'datetime') or None),
             ('orders_per_month', result.orders_per_month),
+            ('days_between_orders', result.days_between_orders),
         ]
     if result.receivable is not None:
         figures += [

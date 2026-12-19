@@ -775,14 +775,18 @@ class AnalyticsCustomerResponse(BaseModel):
         'receivables family.'
     )
     top_products: AnalyticsQueryResponse | None = Field(
-        description='The ten products with the most net sales in the period. Null without the '
-        'sales family.'
+        description='The ten products with the most net sales in the period, with their units. '
+        'Null without the sales family.'
     )
     last_purchase: LocalDateTime | None = Field(
         description='The last confirmed order in the 12 months up to end. Sales family.'
     )
     orders_per_month: Decimal | None = Field(
         description='Orders in the 12 months up to end ÷ 12, two decimals. Sales family.'
+    )
+    days_between_orders: Decimal | None = Field(
+        description='The days of the same 12 months ÷ its orders, two decimals; null with fewer '
+        'than 2 orders. Sales family.'
     )
     credit_limit: Decimal | None = Field(description="Spec 033's. Receivables family.")
     credit_utilization: Decimal | None = Field(
