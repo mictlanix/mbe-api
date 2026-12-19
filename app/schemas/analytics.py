@@ -541,7 +541,9 @@ class AnalyticsDetailFigures(BaseModel):
         'stamped, cancelled, subtotal, vat, total | uninvoiced_lines: sold, invoiced, '
         'invoiced_amount, first_invoiced, lag_days | commission_lines: month, status, movement, '
         'scheme, sales_order, sales_order_detail, customer_refund_detail, order_date, paid_date, '
-        'product, label, label_name, label_rate, participation, participation_name, '
+        'order_salesperson, order_salesperson_name, customer_salesperson, '
+        'customer_salesperson_name, product, label, label_name, label_rate, participation, '
+        'participation_name, '
         'participation_rate, rate, price, base, share, full_commission, amount | purchases: '
         'supplier, supplier_name, unit_price, previous_price, change, change_pct, received'
     )
@@ -571,6 +573,11 @@ class AnalyticsDetailItem(BaseModel):
     customer: int | None
     customer_name: str | None
     salesperson: int | None
+    salesperson_name: str | None = Field(
+        default=None,
+        description="commission_lines: the earning agent's first and last name, whoever reads "
+        'them (#395); null elsewhere, or if the employee row is gone.',
+    )
     product: int | None
     product_code: str | None
     product_name: str | None

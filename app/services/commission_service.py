@@ -16,14 +16,16 @@ from sqlalchemy import Select, and_, case, delete, exists, func, null, or_, sele
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.clock import local_now
-from app.core.deps import CurrentUser
+from app.core.deps import CurrentUser, has_any_privilege
 from app.core.error_codes import ErrorCode
 from app.core.errors import DomainError, not_found
 from app.enums import (
+    AccessRight,
     CommissionMovement,
     CommissionPeriodStatus,
     CommissionScheme,
     SourceType,
+    SystemObject,
 )
 from app.models.commission import (
     Commission,
@@ -45,6 +47,7 @@ from app.models.sales import (
     SalesOrderDetail,
     SalesOrderPayment,
 )
+from app.models.user import User
 from app.schemas.commission import (
     CommissionAgentCreate,
     CommissionAgentRateCreate,
@@ -698,7 +701,7 @@ async def read_period(
 
 
 #: The salesperson ids a commission line carries, each named beside it (#370).
-_LINE_SALESPEOPLE = ('salesperson', 'order_salesperson', 'customer_salesperson')
+LINE_SALESPEOPLE = ('salesperson', 'order_salesperson', 'customer_salesperson')
 
 
 async def attach_period_names(db: AsyncSession, view: PeriodView) -> None:
@@ -710,10 +713,10 @@ async def attach_period_names(db: AsyncSession, view: PeriodView) -> None:
         db,
         Employee,
         Employee.employee_id,
-        (getattr(line, key) for line in view.lines for key in _LINE_SALESPEOPLE),
+        (getattr(line, key) for line in view.lines for key in LINE_SALESPEOPLE),
     )
     for line in view.lines:
-        for key in _LINE_SALESPEOPLE:
+        for key in LINE_SALESPEOPLE:
             line.__dict__[f'{key}_name'] = fk_expansion.employee_name(
                 employees.get(getattr(line, key))
             )
@@ -721,6 +724,39 @@ async def attach_period_names(db: AsyncSession, view: PeriodView) -> None:
         total.__dict__['salesperson_name'] = fk_expansion.employee_name(
             employees.get(total.salesperson)
         )
+
+
+# ── Readers ───────────────────────────────────────────────────────────────────
+
+#: Read on Commissions by sales person (112): every agent's commissions (spec 038 R11, spec 078).
+EVERY_AGENT = (SystemObject.COMMISSIONS_BY_SALES_PERSON, AccessRight.READ)
+
+
+async def is_agent(db: AsyncSession, employee: int) -> bool:
+    return await db.get(CommissionAgent, employee) is not None
+
+
+async def reads_every_agent(db: AsyncSession, who: CurrentUser | User) -> bool:
+    """Administrators and holders of 112 read every agent's commissions, from every facility, as
+    spec 078's month shows them (#395). A `User` brings its rights loaded, so it costs no query."""
+    if who.administrator:
+        return True
+    if isinstance(who, User):
+        system_object, right = EVERY_AGENT
+        return any(
+            p.system_object == system_object and p.privileges & right for p in who.privileges
+        )
+    return await has_any_privilege(db, who.user_id, [EVERY_AGENT])
+
+
+async def own_commissions(db: AsyncSession, who: CurrentUser | User) -> int | None:
+    """The agent whose commissions alone the caller may read: their own, when they are a commission
+    agent without 112 (spec 038, R11, `own_commissions`). None when they read every agent's, or
+    none at all. The analytics apply it, and `UserResponse.reads_own_commissions_only` reports it
+    (#395), so the two cannot differ."""
+    if await reads_every_agent(db, who):
+        return None
+    return who.employee_id if await is_agent(db, who.employee_id) else None
 
 
 # ── Settings ──────────────────────────────────────────────────────────────────

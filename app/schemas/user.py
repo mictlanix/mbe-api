@@ -221,6 +221,9 @@ class UserResponse(BaseModel):
     profile_name: str | None = None
     settings: UserSettingsResponse | None
     privileges: list[PrivilegeResponse]
+    #: True exactly when the analytics read this user's own commissions only: a commission agent
+    #: without 112, not an administrator (spec 038 R11, `own_commissions`; #395).
+    reads_own_commissions_only: bool = False
 
 
 class ChangePasswordRequest(BaseModel):

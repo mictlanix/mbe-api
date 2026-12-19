@@ -206,6 +206,7 @@ AnalyticsDetailItem:
   customer: int | None
   customer_name: str | None
   salesperson: int | None
+  salesperson_name: str | None  # commission_lines: the agent's name (#395); null elsewhere
   product: int | None
   product_code: str | None
   product_name: str | None

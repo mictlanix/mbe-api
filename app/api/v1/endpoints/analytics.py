@@ -46,6 +46,7 @@ from app.schemas.analytics import (
     DimensionKey,
     ExportFormat,
 )
+from app.services import commission_service
 from app.services.analytics import (
     cache,
     catalog,
@@ -77,7 +78,7 @@ async def _any_family(
     if (
         current.administrator
         or await has_any_privilege(db, current.user_id, _FAMILY_GRANTS)
-        or await engine.is_agent(db, current.employee_id)
+        or await commission_service.is_agent(db, current.employee_id)
     ):
         return current
     raise forbidden(_FAMILY_GRANTS)
@@ -131,6 +132,7 @@ async def query(
         prepared.definition.model_dump_json(),
         prepared.facility,
         [str(family) for family in prepared.families],
+        {str(family): scope for family, scope in prepared.scopes.items()},
     )
     body = cache.responses.get(name)
     if body is None:

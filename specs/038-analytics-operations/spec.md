@@ -340,7 +340,7 @@ A director wants last week's sales dashboard as a PDF every Monday at 8:00, and 
   | Scheduling | Any user, for their own views; the view's privileges are checked at send time |
 
   No new privilege unless the plan shows one is needed.
-- **FR-171**: Facility scope: as spec 037 (FR-061). Inventory is scoped by the warehouse's facility, receivables by the order's, purchases by the purchase order's, fiscal documents by the issuing facility, commissions by the agent's facility.
+- **FR-171**: Facility scope: as spec 037 (FR-061). Inventory is scoped by the warehouse's facility, receivables by the order's, purchases by the purchase order's, fiscal documents by the issuing facility, commissions by the agent's facility. A holder of Commissions by sales person (112) reads commissions from every facility, as spec 078's month shows every agent; the facility named, if any, still narrows them, and every other family keeps the caller's scope, in the same query too. A commission agent without 112 keeps their own lines only (mictlanix/mbe-api#395).
 
 ### Legacy questions
 
