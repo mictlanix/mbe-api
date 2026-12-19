@@ -14,7 +14,7 @@ from app.schemas.user import (
     UserSettingsUpdate,
     UserUpdate,
 )
-from app.services import incidences, user_profile_service
+from app.services import commission_service, incidences, user_profile_service
 from app.services.analytics import exports
 from app.services.references import assert_not_referenced
 
@@ -80,8 +80,17 @@ async def profile_names_for(db: AsyncSession, users: Sequence[User]) -> dict[int
 async def to_response(db: AsyncSession, user: User) -> UserResponse:
     """A single user, with the name of the profile it was provisioned from (FR-020)."""
     names = await profile_names_for(db, [user])
-    response = UserResponse.model_validate(user)
+    response = await with_commission_flag(db, user)
     response.profile_name = names.get(user.profile_id) if user.profile_id is not None else None
+    return response
+
+
+async def with_commission_flag(db: AsyncSession, user: User) -> UserResponse:
+    """The user, telling whether the analytics read their own commissions only (#395): the
+    analytics' own predicate, on the rights already loaded, so at most one query."""
+    response = UserResponse.model_validate(user)
+    agent = await commission_service.own_commissions(db, user)
+    response.reads_own_commissions_only = agent is not None
     return response
 
 

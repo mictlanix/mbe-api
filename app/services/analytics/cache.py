@@ -10,19 +10,27 @@ import hashlib
 import json
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 
 TTL_SECONDS = 180.0
 MAX_ENTRIES = 256
 
 
-def key(kind: str, definition_json: str, facility: int | None, families: Iterable[str]) -> str:
+def key(
+    kind: str,
+    definition_json: str,
+    facility: int | None,
+    families: Iterable[str],
+    scopes: Mapping[str, int | None] | None = None,
+) -> str:
+    """`scopes`: the families scoped apart from `facility` (#395)."""
     material = json.dumps(
         {
             'kind': kind,
             'definition': json.loads(definition_json),
             'facility': facility,
             'families': sorted(families),
+            'scopes': scopes or {},
         },
         sort_keys=True,
     )

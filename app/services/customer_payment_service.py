@@ -23,7 +23,7 @@ from app.core.deps import CurrentUser
 from app.core.error_codes import ErrorCode
 from app.core.errors import DomainError, not_found
 from app.enums import CurrencyCode, FiscalDocumentType, SourceType
-from app.models.core import Employee, Facility
+from app.models.core import CashSession, Employee, Facility
 from app.models.customer import Customer
 from app.models.fiscal import FiscalDocument, FiscalDocumentDetail, FiscalDocumentRelation
 from app.models.incidence import Incidence
@@ -234,9 +234,28 @@ async def attach_customer_names(db: AsyncSession, payments: Sequence[CustomerPay
 
 
 async def attach_names(db: AsyncSession, payments: Sequence[CustomerPayment]) -> None:
-    """The facilities' names for a page of payments, in one query (#370)."""
+    """The facilities' names (#370) and the salespeople (#394) for a page of payments.
+
+    The salesperson is the cash session's cashier, as the analytics `salesperson` dimension reads
+    it for payments (spec 037); null, with its name, for a payment taken outside a session.
+    """
+    sessions = await fk_expansion.batch_fetch(
+        db, CashSession, CashSession.cash_session_id, (p.cash_session for p in payments)
+    )
+    for payment in payments:
+        session = sessions.get(payment.cash_session)
+        payment.__dict__['salesperson'] = None if session is None else session.cashier
     await fk_expansion.attach_names(
-        db, payments, {'facility_name': ('facility', Facility.facility_id, fk_expansion.row_name)}
+        db,
+        payments,
+        {
+            'facility_name': ('facility', Facility.facility_id, fk_expansion.row_name),
+            'salesperson_name': (
+                'salesperson',
+                Employee.employee_id,
+                fk_expansion.employee_name,
+            ),
+        },
     )
 
 
@@ -363,6 +382,7 @@ async def list_payments(
     amount_max: Decimal | None = None,
     reference: str | None = None,
     search: str | None = None,
+    salesperson: int | None = None,
     cross_facility: bool = False,
     skip: int = 0,
     limit: int = 20,
@@ -391,6 +411,10 @@ async def list_payments(
         both(CustomerPayment.date <= date_to)
     if method is not None:
         both(CustomerPayment.method == method)
+    if salesperson is not None:
+        # The cash session's cashier, as analytics reads the payments' salesperson (#394).
+        cashiers = select(CashSession.cash_session_id).where(CashSession.cashier == salesperson)
+        both(CustomerPayment.cash_session.in_(cashiers))
     if amount_min is not None:
         both(CustomerPayment.amount >= amount_min)
     if amount_max is not None:

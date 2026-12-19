@@ -25,7 +25,7 @@ from typing import Any
 
 import anyio
 import xlsxwriter
-from sqlalchemy import delete, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app import rendering
@@ -37,6 +37,7 @@ from app.core.errors import DomainError, not_found
 from app.models.analytics import AnalyticsExport, AnalyticsView
 from app.models.core import Employee, Facility, Warehouse
 from app.rendering import formatting
+from app.schemas import ListResponse
 from app.schemas.analytics import (
     AnalyticsCustomerRequest,
     AnalyticsCustomerResponse,
@@ -409,6 +410,10 @@ FIGURE_COLUMNS = {
         Column('customer_refund_detail', 'Partida de devolución', 'int'),
         Column('order_date', 'Fecha del pedido', 'datetime'),
         Column('paid_date', 'Fecha de pago', 'datetime'),
+        Column('order_salesperson', 'Vendedor del pedido', 'int'),
+        Column('order_salesperson_name', 'Nombre del vendedor del pedido', 'text'),
+        Column('customer_salesperson', 'Vendedor del cliente', 'int'),
+        Column('customer_salesperson_name', 'Nombre del vendedor del cliente', 'text'),
         Column('product', 'Producto (id)', 'int'),
         Column('label', 'Etiqueta', 'int'),
         Column('label_name', 'Nombre de la etiqueta', 'text'),
@@ -624,6 +629,8 @@ class Checked:
     families: set[Family]
     user: str
     user_name: str
+    #: A query's families scoped apart from `facility` (#395).
+    scopes: dict[Family, int | None] = field(default_factory=dict)
 
     def to_json(self) -> str:
         return json.dumps(
@@ -639,11 +646,13 @@ class Checked:
 async def check(db: AsyncSession, request: AnalyticsExportRequest, current: CurrentUser) -> Checked:
     source = source_of(request)
     held = await engine.families(db, current)
+    scopes: dict[Family, int | None] = {}
     match source:
         case ExportSource.QUERY:
             prepared = await engine.prepare(db, request.query, current)
             inner: Any = prepared.definition
             facility = prepared.facility
+            scopes = prepared.scopes
         case ExportSource.DASHBOARD:
             if not held & set(MEASURE_FAMILIES):
                 raise engine.family_forbidden(Family.SALES)
@@ -662,7 +671,7 @@ async def check(db: AsyncSession, request: AnalyticsExportRequest, current: Curr
             inner, facility, _ = await detail.check(db, request.detail, current)
     employee = await db.get(Employee, current.employee_id) if current.employee_id else None
     name = f'{employee.first_name} {employee.last_name}' if employee else current.user_id
-    return Checked(source, request.format, inner, facility, held, current.user_id, name)
+    return Checked(source, request.format, inner, facility, held, current.user_id, name, scopes)
 
 
 async def build_table(
@@ -679,6 +688,7 @@ async def build_table(
                 engine.parse_filters(definition.filters),
                 checked.facility,
                 checked.families,
+                scopes=checked.scopes,
             )
             result = await engine.execute(db, prepared)
             table = query_table(result, cover)
@@ -936,13 +946,48 @@ async def read_export(db: AsyncSession, export_id: int, current: CurrentUser) ->
     return row
 
 
+async def list_exports(
+    db: AsyncSession, current: CurrentUser, skip: int, limit: int
+) -> ListResponse[AnalyticsExportResponse]:
+    """The caller's own exports, newest first (#394), as `read_export` reads one: never another
+    user's, whoever asks. Leaves out the expired, which `read_export` answers 410 and the purge
+    deletes, and those never finished 24 hours after they began, which nothing expires."""
+    now = local_now()
+    where = and_(
+        AnalyticsExport.user == current.user_id,
+        or_(
+            AnalyticsExport.expiry_time > now,
+            and_(
+                AnalyticsExport.expiry_time.is_(None),
+                AnalyticsExport.creation_time > now - EXPIRY,
+            ),
+        ),
+    )
+    total = (await db.execute(select(func.count()).where(where))).scalar_one()
+    query = (
+        select(AnalyticsExport)
+        .where(where)
+        .order_by(AnalyticsExport.creation_time.desc(), AnalyticsExport.analytics_export_id.desc())
+        .offset(skip)
+        .limit(limit)
+    )
+    rows = (await db.execute(query)).scalars().all()
+    return ListResponse(items=[response_of(row, now) for row in rows], total=total)
+
+
 def response_of(row: AnalyticsExport, now: datetime) -> AnalyticsExportResponse:
     sources = {code: name for name, code in SOURCE_CODES.items()}
     formats = {code: name for name, code in FORMAT_CODES.items()}
     status = status_of(row, now)
+    source = sources[row.source]
     return AnalyticsExportResponse(
         analytics_export_id=row.analytics_export_id,
-        source=sources[row.source],
+        source=source,
+        detail_kind=(
+            json.loads(row.definition).get('request', {}).get('kind')
+            if source is ExportSource.DETAIL
+            else None
+        ),
         format=formats[row.format],
         status=status,
         row_count=row.row_count,

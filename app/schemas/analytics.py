@@ -548,7 +548,9 @@ class AnalyticsDetailFigures(BaseModel):
         'stamped, cancelled, subtotal, vat, total | uninvoiced_lines: sold, invoiced, '
         'invoiced_amount, first_invoiced, lag_days | commission_lines: month, status, movement, '
         'scheme, sales_order, sales_order_detail, customer_refund_detail, order_date, paid_date, '
-        'product, label, label_name, label_rate, participation, participation_name, '
+        'order_salesperson, order_salesperson_name, customer_salesperson, '
+        'customer_salesperson_name, product, label, label_name, label_rate, participation, '
+        'participation_name, '
         'participation_rate, rate, price, base, share, full_commission, amount | purchases: '
         'supplier, supplier_name, unit_price, previous_price, change, change_pct, received | '
         'payments (#394): reference, cash_session, verified, currency | lines (#394): '
@@ -837,6 +839,8 @@ class AnalyticsExportRequest(BaseModel):
 class AnalyticsExportResponse(BaseModel):
     analytics_export_id: int
     source: ExportSource
+    #: The detail's kind when `source` is `detail`, otherwise null (#394).
+    detail_kind: DetailKind | None = None
     format: ExportFormat
     status: ExportStatus
     row_count: int | None

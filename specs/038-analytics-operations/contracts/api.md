@@ -34,7 +34,7 @@ The pseudo-schemas below are checked against `/openapi.json` by `tests/unit/test
 - **Commissions**: 112 for every agent. Without it, a commission agent gets only their own lines (a forced `salesperson` filter: the commission line's earning agent); anyone else gets `auth.forbidden`.
 - **Fiscal**: 23, 48. **Purchases**: 20, 75.
 
-Facility scope is spec 037's (FR-061), applied per family as R17 states.
+Facility scope is spec 037's (FR-061), applied per family as R17 states. The commissions family is the exception (#395): a holder of 112 reads it from every facility, as spec 078's month (`GET /commissions/periods/{y}/{m}`) shows every agent. The `facility` parameter or filter then narrows the agents and is never refused; with no facility named, every agent is read. In a query that also asks for another family's measures, those keep the caller's scope, and naming another facility is refused (`facility.other_facility`) as before. A commission agent without 112 keeps their own lines, in their own scope. `GET /auth/me` reports the agent case as `reads_own_commissions_only`, computed with the same predicate.
 
 ## Catalog
 
@@ -228,11 +228,11 @@ AnalyticsDetailFigures:
 - The previous price is the unit price of the product's purchase before it, by (date, line id), from any supplier, facility or date before the period (`LAG` over the product's history), whatever the request's filters and scope. Lines at price 0 after discount are listed, since they are purchases, but are left out of the history: they have no previous price and are never one.
 - Flag `price_change`: the lines whose |change| is more than `price_change_pct` percent (default 10) of the previous price.
 - `sums`: `amount` (`purchases`), `quantity` (`purchase_quantity`) and `received` (`received_quantity`). `sort`: `amount` is the amount, `document` the purchase order.
-- **Export:** a `purchases` export over more than one day with no filter and no flag is a bulk download under spec 037's rule (FR-055, legacy row 38): it needs Download CSV files (113), as `lines` and `payments` do.
+- **Export:** a `purchases` export over more than one day with no filter and no flag is a bulk download under spec 037's rule (FR-055, legacy row 38): it needs Download CSV files (113), as `lines` and `payments` do. No other export needs 113: a `commission_lines` export, for one, needs only the commissions family's read right (112, or being a commission agent for their own lines), as its detail does (#395).
 
 **`commission_lines`** lists spec 025's lines of the months the period touches, as `read_period` gives them (stored once a month is closed, live while it is open):
-- `id` is the sale line, `document_id` and `folio` its order, `date` the paid date (a refund's date for a refund line), `facility` the agent's user's, `salesperson` the earning agent, `quantity` the line's (or the refund's), `amount` the commission.
-- `figures.values`: `month`, `status` (provisional, closed), `movement` (sale, refund), `scheme`, `sales_order`, `sales_order_detail`, `customer_refund_detail`, `order_date`, `paid_date`, `product`, `label`, `label_name`, `label_rate`, `participation`, `participation_name`, `participation_rate` (the agent's share), `rate`, `price`, `base` (price × quantity, negative for a refund), `share` (paid share, partial-payment scheme), `full_commission` and `amount`.
+- `id` is the sale line, `document_id` and `folio` its order, `date` the paid date (a refund's date for a refund line), `facility` the agent's user's, `salesperson` the earning agent and `salesperson_name` their name (whoever reads the line, #395), `quantity` the line's (or the refund's), `amount` the commission.
+- `figures.values`: `month`, `status` (provisional, closed), `movement` (sale, refund), `scheme`, `sales_order`, `sales_order_detail`, `customer_refund_detail`, `order_date`, `paid_date`, `order_salesperson`, `order_salesperson_name`, `customer_salesperson`, `customer_salesperson_name` (as spec 078's lines name them, #395), `product`, `label`, `label_name`, `label_rate`, `participation`, `participation_name`, `participation_rate` (the agent's share), `rate`, `price`, `base` (price × quantity, negative for a refund), `share` (paid share, partial-payment scheme), `full_commission` and `amount`.
 - `sums`: `amount` (`commission`) and `base` (`commission_base`); `total` is the line count (`commission_lines`). `sort`: `date` is the paid date, `amount` the commission, `document` the order.
 - An agent without 112 gets their own lines only, whatever `salesperson` filter they send.
 

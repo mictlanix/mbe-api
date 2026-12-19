@@ -43,7 +43,7 @@ async def get_me(
     user = await user_service.get_user(db, current_user.user_id)
     if user is None:
         raise not_found(User, current_user.user_id)
-    return UserResponse.model_validate(user)
+    return await user_service.with_commission_flag(db, user)
 
 
 @router.get('/password-policy', response_model=PasswordPolicyResponse)

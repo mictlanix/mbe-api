@@ -44,6 +44,7 @@ from app.schemas.analytics import (
 )
 from app.services import (
     accounts_service,
+    commission_service,
     fk_expansion,
     kardex_service,
     product_service,
@@ -144,7 +145,8 @@ async def check(
     db: AsyncSession, request: AnalyticsDetailRequest, current: CurrentUser
 ) -> tuple[AnalyticsDetailRequest, int | None, bool]:
     """Privileges, scope and applicability. Returns the request to run (a commission agent without
-    112 gets their own lines only, spec 038 R11), the facility scope and cost visibility."""
+    112 gets their own lines only, spec 038 R11), the facility scope and cost visibility. A holder
+    of 112 reads commission lines from every facility (#395)."""
     engine.validate_period(request.start, request.end)
     if request.kind is DetailKind.STOCK:
         engine.history_guard([MeasureKey.ON_HAND], stock_moment(request), request.end)
@@ -173,10 +175,13 @@ async def check(
             )
     if parse_sort(request.sort, request.kind)[0] == 'value' and not cost:
         raise engine.family_forbidden(Family.COST)
-    facility = await engine.resolve_scope(db, current, request.facility)
-    await engine.check_facility_filters(db, current, engine.parse_filters(request.filters))
+    if family in await engine.unscoped(db, current):  # read from every facility (#395)
+        facility = request.facility
+    else:
+        facility = await engine.resolve_scope(db, current, request.facility)
+        await engine.check_facility_filters(db, current, engine.parse_filters(request.filters))
     if request.kind is DetailKind.COMMISSION_LINES:
-        agent = await engine.own_commissions(db, current)
+        agent = await commission_service.own_commissions(db, current)
         if agent is not None:
             request = request.model_copy(
                 update={'filters': engine.only_agent(request.filters, agent)}
@@ -803,9 +808,12 @@ def _rate(value: Any, step: str) -> str:
     return str(Decimal(str(value)).quantize(Decimal(step), rounding='ROUND_HALF_UP'))
 
 
-def _commission_figures(entry: commissions.Entry) -> dict[str, str | None]:
+def _commission_figures(
+    entry: commissions.Entry, names: dict[int, str | None]
+) -> dict[str, str | None]:
     """Everything an agent needs to recompute the line: base × label rate × participation share
-    (× the paid share, partial-payment scheme), less what earlier months already paid."""
+    (× the paid share, partial-payment scheme), less what earlier months already paid. The order's
+    and the customer's salespeople come named, as spec 078's lines (#395)."""
     x = entry.line
 
     def text(value: Any) -> str | None:
@@ -821,6 +829,10 @@ def _commission_figures(entry: commissions.Entry) -> dict[str, str | None]:
         'customer_refund_detail': text(x.customer_refund_detail),
         'order_date': x.order_date.isoformat(),
         'paid_date': x.paid_date.isoformat(),
+        'order_salesperson': str(x.order_salesperson),
+        'order_salesperson_name': names.get(x.order_salesperson),
+        'customer_salesperson': str(x.customer_salesperson),
+        'customer_salesperson_name': names.get(x.customer_salesperson),
         'product': str(x.product),
         'label': text(x.label),
         'label_name': x.label_name,
@@ -876,16 +888,24 @@ async def _commission_lines(
             )
         )
         codes = dict(rows.all())
+    employees = await fk_expansion.batch_fetch(
+        db,
+        Employee,
+        Employee.employee_id,
+        (getattr(e.line, key) for e in shown for key in commission_service.LINE_SALESPEOPLE),
+    )
+    names = {i: fk_expansion.employee_name(employee) for i, employee in employees.items()}
     items = [
         AnalyticsDetailItem(
             kind=DetailKind.COMMISSION_LINES, id=e.line.sales_order_detail,
             document_id=e.line.sales_order, folio=folios.get(e.line.sales_order),
             date=e.line.paid_date, facility=e.facility, customer=e.line.customer,
             customer_name=e.line.customer_name, salesperson=e.line.salesperson,
-            product=e.line.product, product_code=codes.get(e.line.product),
+            salesperson_name=names.get(e.line.salesperson), product=e.line.product,
+            product_code=codes.get(e.line.product),
             product_name=e.line.product_name, quantity=engine.quantity(e.line.quantity),
             amount=engine.money(commissions.cents(e.commission)), payment_method=None,
-            figures=AnalyticsDetailFigures(values=_commission_figures(e)),
+            figures=AnalyticsDetailFigures(values=_commission_figures(e, names)),
         )
         for e in shown
     ]  # fmt: skip
