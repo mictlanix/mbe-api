@@ -280,6 +280,7 @@ def detail_columns(cost: bool) -> list[Column]:
         Column('customer', 'Cliente', 'int'),
         Column('customer_name', 'Nombre del cliente', 'text'),
         Column('salesperson', 'Vendedor', 'int'),
+        Column('salesperson_name', 'Nombre del vendedor', 'text'),
         Column('product_code', 'Código', 'text'),
         Column('product_name', 'Producto', 'text'),
         Column('quantity', 'Cantidad', 'quantity'),
@@ -357,6 +358,10 @@ FIGURE_COLUMNS = {
         Column('customer_refund_detail', 'Partida de devolución', 'int'),
         Column('order_date', 'Fecha del pedido', 'datetime'),
         Column('paid_date', 'Fecha de pago', 'datetime'),
+        Column('order_salesperson', 'Vendedor del pedido', 'int'),
+        Column('order_salesperson_name', 'Nombre del vendedor del pedido', 'text'),
+        Column('customer_salesperson', 'Vendedor del cliente', 'int'),
+        Column('customer_salesperson_name', 'Nombre del vendedor del cliente', 'text'),
         Column('product', 'Producto (id)', 'int'),
         Column('label', 'Etiqueta', 'int'),
         Column('label_name', 'Nombre de la etiqueta', 'text'),
@@ -557,6 +562,8 @@ class Checked:
     families: set[Family]
     user: str
     user_name: str
+    #: A query's families scoped apart from `facility` (#395).
+    scopes: dict[Family, int | None] = field(default_factory=dict)
 
     def to_json(self) -> str:
         return json.dumps(
@@ -572,11 +579,13 @@ class Checked:
 async def check(db: AsyncSession, request: AnalyticsExportRequest, current: CurrentUser) -> Checked:
     source = source_of(request)
     held = await engine.families(db, current)
+    scopes: dict[Family, int | None] = {}
     match source:
         case ExportSource.QUERY:
             prepared = await engine.prepare(db, request.query, current)
             inner: Any = prepared.definition
             facility = prepared.facility
+            scopes = prepared.scopes
         case ExportSource.DASHBOARD:
             if not held & set(MEASURE_FAMILIES):
                 raise engine.family_forbidden(Family.SALES)
@@ -595,7 +604,7 @@ async def check(db: AsyncSession, request: AnalyticsExportRequest, current: Curr
             inner, facility, _ = await detail.check(db, request.detail, current)
     employee = await db.get(Employee, current.employee_id) if current.employee_id else None
     name = f'{employee.first_name} {employee.last_name}' if employee else current.user_id
-    return Checked(source, request.format, inner, facility, held, current.user_id, name)
+    return Checked(source, request.format, inner, facility, held, current.user_id, name, scopes)
 
 
 async def build_table(
@@ -612,6 +621,7 @@ async def build_table(
                 engine.parse_filters(definition.filters),
                 checked.facility,
                 checked.families,
+                scopes=checked.scopes,
             )
             result = await engine.execute(db, prepared)
             table = query_table(result, cover)

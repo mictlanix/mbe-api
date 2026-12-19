@@ -16,13 +16,14 @@ from httpx import AsyncClient
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.deps import CurrentUser, get_current_user
+from app.core.deps import CurrentUser, get_current_user, get_signed_in_user
 from app.enums import AccessRight, EntityStatus, SystemObject
 from app.main import app as fastapi_app
 from app.models.commission import Commission
 from app.models.user import AccessPrivilege, User, UserSettings
 from app.services import commission_service
 from app.services.analytics import cache
+from tests.analytics_export import export
 from tests.integration.commission_seed import (
     AGENT_A,
     AGENT_B,
@@ -376,6 +377,194 @@ async def test_facility_scope_is_the_agents_user_facility(
     }
     assert _rows(first) == {(str(AGENT_A),): D('75.00')}
     assert _rows(second) == {(str(AGENT_B),): D('25.00')}
+
+
+# ── #395: spec 078's month, names, and the agent flag ─────────────────────────
+
+APRIL = {'start': '2026-04-01', 'end': '2026-04-30'}
+#: qa090: 112 only (no 101), working in branch 2, while agent 1's user is in branch 1 and agent 2
+#: has no user. Not an agent itself.
+BRANCH_TWO = CurrentUser(
+    user_id='tester', session_version=1, administrator=False, facility_id=2, employee_id=99
+)
+
+
+async def test_a_holder_of_112_reads_spec_078s_month_from_every_branch(
+    client: AsyncClient, db: AsyncSession, book: dict[str, int]
+) -> None:
+    """Spec 078 wins (#395): the query, the detail and the export show every agent, and the
+    month's totals are `GET /commissions/periods/2026/4`'s."""
+    await _grant(db, SystemObject.COMMISSIONS_BY_SALES_PERSON)
+    _as(BRANCH_TWO)
+    period = await commission_service.read_period(db, 2026, 4)
+
+    body = await _query(
+        client, 'commission', 'commission_lines', dimensions=['salesperson'], **APRIL
+    )
+    detail = await client.post(
+        f'{URL}/detail', json={'kind': 'commission_lines', **APRIL, 'limit': 100}
+    )
+    branch_one = await _query(client, 'commission', dimensions=['salesperson'], **APRIL, facility=1)
+    filtered = await _query(
+        client, 'commission', dimensions=['salesperson'], **APRIL,
+        filters=[{'dimension': 'facility', 'values': ['1']}],
+    )  # fmt: skip
+    lines = await assert_export_matches(client, {'kind': 'commission_lines', **APRIL})
+
+    assert _rows(body) == {(str(AGENT_A),): D('-25.00'), (str(AGENT_B),): D('25.00')}
+    assert D(body['totals']['values']['commission']) == sum(x.commission for x in period.lines)
+    assert int(D(body['totals']['values']['commission_lines'])) == len(period.lines) == 3
+    assert detail.status_code == 200, detail.text
+    assert {i['salesperson'] for i in detail.json()['items']} == {AGENT_A, AGENT_B}
+    assert detail.json()['total'] == len(period.lines)
+    assert D(detail.json()['sums']['amount']) == sum(x.commission for x in period.lines)
+    assert _rows(branch_one) == _rows(filtered) == {(str(AGENT_A),): D('-25.00')}
+    assert {line['salesperson'] for line in lines[:-1]} == {str(AGENT_A), str(AGENT_B)}
+
+
+async def test_a_holder_of_112_is_still_scoped_on_every_other_family(
+    client: AsyncClient, db: AsyncSession, book: dict[str, int]
+) -> None:
+    """The exemption is the commissions family's alone: in one query, the sales measure keeps the
+    caller's branch while the commission reads every branch, and naming branch 1 is refused."""
+    await _grant(db, SystemObject.COMMISSIONS_BY_SALES_PERSON, SystemObject.SALES_BY_CUSTOMER)
+    _as(BRANCH_TWO)
+
+    mixed = await _query(client, 'commission', 'gross_sales', **APRIL)
+    sales = await _query(client, 'gross_sales', **APRIL)
+    named = await client.post(
+        f'{URL}/query', json={'measures': ['gross_sales'], **APRIL, 'facility': 1}
+    )
+    named_mixed = await client.post(
+        f'{URL}/query', json={'measures': ['commission', 'gross_sales'], **APRIL, 'facility': 1}
+    )
+    filtered = await client.post(
+        f'{URL}/query',
+        json={
+            'measures': ['commission', 'gross_sales'], **APRIL,
+            'filters': [{'dimension': 'facility', 'values': ['1']}],
+        },
+    )  # fmt: skip
+    exported = await export(
+        client, {'format': 'csv', 'query': {'measures': ['commission', 'gross_sales'], **APRIL}}
+    )
+
+    assert mixed['definition']['facility'] == 2
+    assert D(mixed['totals']['values']['commission']) == D('0.00')  # -25 + 25: both agents
+    assert D(mixed['totals']['values']['gross_sales']) == D('0.00')  # April's sale is branch 1's
+    assert D(sales['totals']['values']['gross_sales']) == D('0.00')
+    assert_problem(named, 403, 'facility.other_facility')
+    assert_problem(named_mixed, 403, 'facility.other_facility')
+    assert_problem(filtered, 403, 'facility.other_facility')
+    assert exported.status_code == 200, exported.text
+    total = exported.content.decode('utf-8-sig').splitlines()[-1].split(',')
+    assert total[0] == 'TOTAL' and D(total[1]) == D('0.00') and D(total[2]) == D('0.00')
+
+
+async def test_the_exemption_shows_agents_of_another_branch(
+    client: AsyncClient, db: AsyncSession, book: dict[str, int]
+) -> None:
+    """Without it, a branch 2 caller would see no agent at all here: agent 1 is branch 1's."""
+    await _grant(db, SystemObject.COMMISSIONS_BY_SALES_PERSON)
+    _as(BRANCH_TWO)
+
+    body = await _query(client, 'commission', dimensions=['facility', 'salesperson'], **APRIL)
+
+    assert _rows(body) == {('1', str(AGENT_A)): D('-25.00'), (None, str(AGENT_B)): D('25.00')}
+
+
+async def test_commission_lines_name_their_salespeople_for_an_agent_too(
+    client: AsyncClient, book: dict[str, int]
+) -> None:
+    """Names don't depend on the reader's rights: agent 1, reading their own lines, gets them, in
+    the detail and in its export, as spec 078's lines carry them."""
+    _as(_caller(AGENT_A))
+
+    detail = await client.post(
+        f'{URL}/detail', json={'kind': 'commission_lines', **APRIL, 'limit': 100}
+    )
+    lines = await assert_export_matches(client, {'kind': 'commission_lines', **APRIL})
+
+    assert detail.status_code == 200, detail.text
+    items = detail.json()['items']
+    assert {i['salesperson'] for i in items} == {AGENT_A}
+    assert {i['salesperson_name'] for i in items} == {'Ana Ruiz'}
+    split = next(i for i in items if i['document_id'] == book['b'])['figures']['values']
+    assert split.items() >= {
+        'order_salesperson': str(AGENT_B),
+        'order_salesperson_name': 'Beto Luna',
+        'customer_salesperson': str(AGENT_A),
+        'customer_salesperson_name': 'Ana Ruiz',
+    }.items()
+    assert {line['salesperson_name'] for line in lines[:-1]} == {'Ana Ruiz'}
+    assert {line['order_salesperson_name'] for line in lines[:-1]} == {'Ana Ruiz', 'Beto Luna'}
+
+
+async def test_commission_line_names_cost_one_query_per_page(
+    client: AsyncClient, db: AsyncSession, book: dict[str, int]
+) -> None:
+    from app.services import fk_expansion
+
+    real = fk_expansion.batch_fetch
+    calls: list[type] = []
+
+    async def counted(session: AsyncSession, model: type, *args: object) -> dict:
+        calls.append(model)
+        return await real(session, model, *args)
+
+    with patch.object(fk_expansion, 'batch_fetch', counted):
+        detail = await client.post(
+            f'{URL}/detail', json={'kind': 'commission_lines', **PERIOD, 'limit': 100}
+        )
+
+    assert detail.status_code == 200, detail.text
+    assert len(detail.json()['items']) == 4
+    assert len(calls) == 1
+
+
+async def _me(client: AsyncClient, caller: CurrentUser) -> dict:
+    fastapi_app.dependency_overrides[get_signed_in_user] = lambda: caller
+    response = await client.get('/api/v1/auth/me')
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+async def test_the_user_says_whether_they_read_their_own_commissions_only(
+    client: AsyncClient, db: AsyncSession, book: dict[str, int]
+) -> None:
+    """`reads_own_commissions_only` is the analytics' own rule: an agent without 112, not an
+    administrator. `tester` is agent 1's user; `GET /users/{id}` reports it too."""
+    await db.execute(update(User).where(User.user_id == 'tester').values(administrator=False))
+    await db.commit()
+    caller = _caller(AGENT_A)
+
+    as_agent = await _me(client, caller)
+    listed = await client.get('/api/v1/users/tester')
+    await _grant(db, SystemObject.COMMISSIONS_BY_SALES_PERSON)
+    with_112 = await _me(client, caller)
+    await db.execute(update(User).where(User.user_id == 'tester').values(administrator=True))
+    await db.commit()
+    await db.execute(
+        AccessPrivilege.__table__.delete().where(AccessPrivilege.user_id == 'tester')
+    )
+    await db.commit()
+    as_admin = await _me(client, caller)
+
+    assert as_agent['reads_own_commissions_only'] is True
+    assert listed.status_code == 200, listed.text
+    assert listed.json()['reads_own_commissions_only'] is True
+    assert with_112['reads_own_commissions_only'] is False
+    assert as_admin['reads_own_commissions_only'] is False
+
+
+async def test_a_user_who_is_no_agent_is_not_flagged(client: AsyncClient, db: AsyncSession) -> None:
+    """No commission is set up here, so employee 1 is no agent."""
+    await db.execute(update(User).where(User.user_id == 'tester').values(administrator=False))
+    await db.commit()
+
+    body = await _me(client, _caller(AGENT_A))
+
+    assert body['reads_own_commissions_only'] is False
 
 
 # ── Cost ──────────────────────────────────────────────────────────────────────
