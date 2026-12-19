@@ -88,6 +88,7 @@ Rules beyond spec 037's:
 - **Stock dates:** a stock or movement measure whose period starts before `stock_history_start` (2025-02-07) gives `analytics.before_history` (history `stock`).
 - **Receivable history:** a receivable balance at a past date reads the stored month-end. A date that is neither a month-end nor today rounds down to the month-end before it, and the response's `definition` shows the moment used: for a query of receivable balances only without a date dimension, `end` is the month-end read and `start` no later than it (so a comparison is the period before that month-end). With a date dimension each bucket's key is its period; a query that also sums a flow keeps its period, over which the flow is summed. A month-end before 2025-01-31 gives `analytics.before_history` (history `receivables`).
 - **DSO and CEI:** they need `start` on a 1st and `end` on a month-end or today; otherwise `analytics.period_not_month_end`.
+- **Warehouse on sales** (#387): sale and refund lines carry their warehouse, so a measure read only from them, turnover and days of inventory included, groups and filters by `warehouse`; one that also reads credit notes or payments still gives `analytics.dimension_not_applicable`. An order with lines in two warehouses counts in both rows for `orders` and `average_ticket` (`overlapping` is true), as by product. A line with no warehouse falls under "none". Sales stay scoped by the order's facility and stock by the warehouse's, so under a facility scope a warehouse of another facility shows the scoped facility's sales from it but none of its stock.
 - **Today-only measures:** `reserved`, `available` and the payable measures are null at any moment but now.
 - **Labels** (#387): a `facility` key's label is the facility's name, and a `movement_type` key's the type's name, as the movements detail's `source` (`sales_order`, `inventory_adjustment`, …). The key itself, the drill value, stays the id or the number.
 - **Commissions:** a line belongs to its month, so a period starting or ending mid-month reads the whole months it touches, and a `day` or `week` grain is raised to `month` (the response's `definition` shows it). Rows carry `commission_status`. An open month in a query that also includes earlier open months shows only what closing them in order would add (research R11); the `commission_lines` detail lists the same remainders. For a commission agent without 112 the response's `definition` shows the forced `salesperson` filter, which replaces any the caller named. Being a commission agent opens the analytics routes, as a family privilege does.
@@ -261,6 +262,10 @@ AnalyticsKardexResponse:
   rows: [AnalyticsKardexRow, ...]
   total: int
   closing: Decimal
+  units_in: Decimal                # NEW (#387): Σ positive quantities over the whole range
+  units_out: Decimal               # NEW (#387): −Σ negative quantities over the whole range
+  opening_value: Decimal | None    # NEW (#387): opening × unit_cost
+  closing_value: Decimal | None    # NEW (#387): closing × unit_cost
 
 AnalyticsKardexRow:
   date: datetime
@@ -271,13 +276,16 @@ AnalyticsKardexRow:
   quantity: Decimal
   balance: Decimal
   value: Decimal | None
+  movement_value: Decimal | None   # NEW (#387): quantity × unit_cost, signed
 ```
 
 - **Balances:** `opening` is the balance before `start`; each page's first row continues from the rows skipped.
-- **Cost:** `unit_cost` and `value` are present only with the cost privilege.
+- **Cost:** `unit_cost`, `value`, `movement_value`, `opening_value` and `closing_value` are present only with the cost privilege.
+- **Cost basis** (#387): every value is at `unit_cost`, today's list-0 cost, each rounded to the cent. The ledger keeps no cost per entry, and the costs the system does keep cover only some movements (a sale line's cost at the sale, a purchase receipt's order price, average-cost steps since 2026-10-26), so valuing each entry at its own cost would not add up from the opening value to the closing one. At one cost they do: `opening_value` + Σ `movement_value` = `closing_value`, give or take a cent of rounding per row.
+- **Units:** `units_in` and `units_out` sum the whole range whatever the page, so `opening` + `units_in` − `units_out` = `closing`. The export's cover sheet carries them, and with the cost privilege the opening and closing values; its TOTAL line holds the closing value and the range's `movement_value` (closing − opening value).
 - **Range:** `start` before 2025-02-07 gives `analytics.before_history`. There is no range cap. An `end` before `start` gives spec 030's `kardex.range_reversed`.
 - **Scope:** a warehouse of another facility is refused with `facility.other_facility` unless the caller sees every facility.
-- **Uncosted:** with the cost privilege, `unit_cost` and `value` are null when the product's cost is 0 or at least the placeholder (R4).
+- **Uncosted:** with the cost privilege, `unit_cost` and every value are null when the product's cost is 0 or at least the placeholder (R4).
 
 ## Customer 360
 

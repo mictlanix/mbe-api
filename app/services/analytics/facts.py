@@ -32,13 +32,14 @@ from sqlalchemy import (
 from sqlalchemy.sql.expression import ColumnElement, Subquery
 
 from app.core.config import settings
+from app.core.constants import COST_PRICE_LIST_ID
 from app.enums import FiscalDocumentType, PaymentTerms, PaymentType
 from app.models.analytics import ReceivableSnapshot
 from app.models.core import CashSession, Warehouse
 from app.models.customer import Customer
 from app.models.fiscal import FiscalDocument, FiscalDocumentDetail
 from app.models.inventory import InventoryReceipt, InventoryReceiptDetail, LotSerialTracking
-from app.models.product import Product, product_label
+from app.models.product import Product, ProductPrice, product_label
 from app.models.purchases import PurchaseOrder, PurchaseOrderDetail
 from app.models.sales import (
     CustomerPayment,
@@ -156,6 +157,7 @@ def sale_lines(start: date, end: date, facility: int | None) -> Subquery:
             order.customer.label('customer'),
             order.payment_terms.label('payment_terms'),
             order.confirmation_time.label('at'),
+            line.warehouse.label('warehouse'),
             _with_residual(subtotal, line.sales_order, line.sales_order_detail_id, subtotal).label(
                 'sub_c'
             ),
@@ -220,6 +222,7 @@ def refund_lines(start: date, end: date, facility: int | None) -> Subquery:
             func.coalesce(refund.customer, order.customer).label('customer'),
             order.payment_terms.label('payment_terms'),
             refund.date.label('at'),
+            line.warehouse.label('warehouse'),
             refund.sales_order.label('sales_order'),
             _with_residual(
                 subtotal, line.customer_refund, line.customer_refund_detail_id, subtotal
@@ -351,10 +354,13 @@ def movement_rows(start: date, end: date, facility: int | None) -> Subquery:
     """Every ledger entry of the period (spec 038, research R2), placed by its warehouse.
 
     The facility is the warehouse's, so stock in a transit warehouse counts for the facility it is
-    travelling to (spec 030, `split_transit`). The supplier is the product's.
+    travelling to (spec 030, `split_transit`). The supplier is the product's. Values are at the
+    current cost, as the stock's (#387): the ledger keeps no cost; an uncosted product adds none.
     """
     entry = LotSerialTracking
     since, until = period_bounds(start, end)
+    cost = ProductPrice.price
+    costed = and_(cost > 0, cost < settings.placeholder_cost)
     query = (
         select(
             entry.lot_serial_tracking_id.label('id'),
@@ -368,10 +374,23 @@ def movement_rows(start: date, end: date, facility: int | None) -> Subquery:
             entry.quantity.label('qty'),
             case((entry.quantity > 0, entry.quantity), else_=0).label('units_in'),
             case((entry.quantity < 0, -entry.quantity), else_=0).label('units_out'),
+            case((and_(costed, entry.quantity > 0), cents(entry.quantity * cost)), else_=0).label(
+                'in_value_c'
+            ),
+            case((and_(costed, entry.quantity < 0), cents(-entry.quantity * cost)), else_=0).label(
+                'out_value_c'
+            ),
             (entry.source * DOCUMENT_BASE + entry.reference).label('doc'),
         )
         .join(Warehouse, Warehouse.warehouse_id == entry.warehouse)
         .join(Product, Product.product_id == entry.product)
+        .outerjoin(
+            ProductPrice,
+            and_(
+                ProductPrice.product == entry.product,
+                ProductPrice.price_list == COST_PRICE_LIST_ID,
+            ),
+        )
         .where(entry.date >= since, entry.date < until)
     )
     if facility is not None:
@@ -662,7 +681,7 @@ _SUMS = {
     Fact.REFUND_LINE: ('sub_c', 'tax_c', 'cost_c', 'qty'),
     Fact.CREDIT_NOTE: ('sub_c', 'tax_c'),
     Fact.PAYMENT: ('collected_c', 'paid_out_c', 'store_c'),
-    Fact.MOVEMENT: ('units_in', 'units_out'),
+    Fact.MOVEMENT: ('units_in', 'units_out', 'in_value_c', 'out_value_c'),
     Fact.CREDIT_FLOW: ('credit_sales_c', 'collected_c', 'due_c', 'due_collected_c'),
     Fact.INVOICE_LINE: ('receipt_c',),
     Fact.INVOICE_COVERAGE: ('sub_c', 'tax_c', 'inv_sub_c', 'inv_tax_c', 'lag_w'),

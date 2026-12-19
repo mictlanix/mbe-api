@@ -18,7 +18,7 @@ from app.enums import TransactionType
 from app.models.core import Warehouse
 from app.models.fiscal import FiscalDocument, FiscalDocumentDetail
 from app.models.inventory import InventoryReceipt, InventoryReceiptDetail, LotSerialTracking
-from app.models.product import Product
+from app.models.product import Product, ProductPrice
 from app.models.purchases import PurchaseOrder, PurchaseOrderDetail
 from app.models.sales import (
     CustomerRefund,
@@ -241,7 +241,7 @@ def test_every_fact_compiles_for_mariadb(fact: Fact) -> None:
 
 # ── Spec 038, T013: the movement fact (research R2) ───────────────────────────
 
-LEDGER_TABLES = [t.__table__ for t in (LotSerialTracking, Warehouse, Product)]
+LEDGER_TABLES = [t.__table__ for t in (LotSerialTracking, Warehouse, Product, ProductPrice)]
 MOVE = TransactionType
 
 

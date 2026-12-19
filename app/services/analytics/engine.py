@@ -663,6 +663,8 @@ def derive(
         MeasureKey.UNCOSTED_QUANTITY: quantity(sums.get('stock.uncosted_qty', 0) or 0),
         MeasureKey.UNITS_IN: quantity(sums.get('movement.units_in', 0) or 0),
         MeasureKey.UNITS_OUT: quantity(sums.get('movement.units_out', 0) or 0),
+        MeasureKey.UNITS_IN_VALUE: money(get('movement.in_value_c')),
+        MeasureKey.UNITS_OUT_VALUE: money(get('movement.out_value_c')),
         MeasureKey.MOVEMENT_DOCUMENTS: Decimal(get('movement.documents')),
         # Spec 038: commissions (research R11)
         MeasureKey.COMMISSION: money(get('commission.commission_c')),
