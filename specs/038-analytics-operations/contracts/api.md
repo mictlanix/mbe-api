@@ -172,6 +172,7 @@ AnalyticsDetailItem:
   customer: int | None
   customer_name: str | None
   salesperson: int | None
+  salesperson_name: str | None  # #394: the salesperson's name on every kind with one; #395 fills commission_lines'
   product: int | None
   product_code: str | None
   product_name: str | None

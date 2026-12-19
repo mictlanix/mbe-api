@@ -35,7 +35,8 @@ from app.core.deps import CurrentUser
 from app.core.error_codes import ErrorCode
 from app.core.errors import DomainError, not_found
 from app.models.analytics import AnalyticsExport, AnalyticsView
-from app.models.core import Employee
+from app.models.core import Employee, Facility, Warehouse
+from app.rendering import formatting
 from app.schemas.analytics import (
     AnalyticsCustomerRequest,
     AnalyticsCustomerResponse,
@@ -56,7 +57,7 @@ from app.schemas.analytics import (
     ExportStatus,
     MeasureKey,
 )
-from app.services import print_contexts
+from app.services import fk_expansion, print_contexts
 from app.services.analytics import customer, dashboard, detail, engine, kardex
 from app.services.analytics.catalog import DIMENSIONS, MEASURE_FAMILIES, MEASURES, Family
 
@@ -271,7 +272,8 @@ def query_table(result: AnalyticsQueryResponse, cover: list[tuple[str, str]]) ->
     return Table('Consulta', columns, rows, totals, cover)
 
 
-def detail_columns(cost: bool) -> list[Column]:
+def detail_columns(cost: bool, kind: DetailKind) -> list[Column]:
+    """Spec 037's columns. A payment has no product, so its export leaves those out (#394)."""
     columns = [
         Column('document_id', 'Documento', 'int'),
         Column('folio', 'Folio', 'text'),
@@ -280,14 +282,51 @@ def detail_columns(cost: bool) -> list[Column]:
         Column('customer', 'Cliente', 'int'),
         Column('customer_name', 'Nombre del cliente', 'text'),
         Column('salesperson', 'Vendedor', 'int'),
+        Column('salesperson_name', 'Nombre del vendedor', 'text'),
         Column('product_code', 'Código', 'text'),
         Column('product_name', 'Producto', 'text'),
         Column('quantity', 'Cantidad', 'quantity'),
         Column('amount', 'Importe', 'money'),
     ]
+    if kind is DetailKind.PAYMENTS:
+        columns = [c for c in columns if c.key not in PRODUCT_KEYS]
     if cost:
         columns += [Column('cost', 'Costo', 'money'), Column('margin', 'Margen', 'money')]
     return columns + [Column('payment_method', 'Forma de pago', 'int')]
+
+
+#: The product columns, empty on a payment.
+PRODUCT_KEYS = {'product_code', 'product_name', 'quantity'}
+#: The name written beside each id column of a detail export (#394), keyed by the id column; the
+#: salesperson's is the item's own `salesperson_name`.
+NAME_COLUMNS = {
+    'facility': Column('facility_name', 'Nombre de la sucursal', 'text'),
+    'payment_method': Column('payment_method_name', 'Nombre de la forma de pago', 'text'),
+    'warehouse': Column('warehouse_name', 'Nombre del almacén', 'text'),
+}
+NAMED = {column.key: key for key, column in NAME_COLUMNS.items()}
+
+
+async def detail_names(db: AsyncSession, items: Sequence[Any]) -> dict[str, dict[Any, str | None]]:
+    """The names of `NAME_COLUMNS`' ids among `items`: one query per catalog, none for an id
+    column that is null throughout. A payment method reads as its ticket prints it
+    (`formatting.method_name`)."""
+
+    def ids(key: str) -> set[Any]:
+        return {getattr(i, key) for i in items if getattr(i, key) is not None}
+
+    named = fk_expansion.row_name
+    sources = {
+        'facility': (Facility, Facility.facility_id, named),
+        'warehouse': (Warehouse, Warehouse.warehouse_id, named),
+    }
+    names: dict[str, dict[Any, str | None]] = {
+        'payment_method': {m: formatting.method_name(m) for m in ids('payment_method')}
+    }
+    for key, (model, pk, name_of) in sources.items():
+        rows = await fk_expansion.batch_fetch(db, model, pk, ids(key))
+        names[key] = {k: name_of(row) for k, row in rows.items()}
+    return names
 
 
 #: The spec 038 kinds' own columns, `figures.values` in the contract's order (contracts/api.md
@@ -347,6 +386,19 @@ FIGURE_COLUMNS = {
         Column('change_pct', 'Cambio %', 'ratio'),
         Column('received', 'Recibido', 'quantity'),
     ],
+    # #394: a payment's and a line's own columns.
+    DetailKind.PAYMENTS: [
+        Column('reference', 'Referencia', 'text'),
+        Column('cash_session', 'Corte de caja', 'int'),
+        Column('verified', 'Verificado', 'text'),
+        Column('currency', 'Moneda', 'text'),
+    ],
+    DetailKind.LINES: [
+        Column('unit_price', 'Precio unitario', 'money'),
+        Column('discount', 'Descuento', 'money'),
+        Column('vat', 'IVA', 'money'),
+        Column('order_date', 'Fecha del pedido', 'datetime'),
+    ],
     DetailKind.COMMISSION_LINES: [
         Column('month', 'Mes', 'datetime'),
         Column('status', 'Estado', 'text'),
@@ -389,23 +441,38 @@ def _figure(value: str | None, unit: str) -> Any:
 
 
 def detail_table(
-    result: AnalyticsDetailResponse, cost: bool, cover: list[tuple[str, str]], kind: DetailKind
+    result: AnalyticsDetailResponse,
+    cost: bool,
+    cover: list[tuple[str, str]],
+    kind: DetailKind,
+    names: dict[str, dict[Any, str | None]],
 ) -> Table:
-    """Spec 037's columns; a spec 038 kind adds its warehouse and its figures (a stock pair's
-    value with the cost privilege only), and totals every column its `sums` names."""
-    columns = detail_columns(cost)
+    """Spec 037's columns, each id followed by its name (`detail_names`, #394); a spec 038 kind
+    adds its warehouse and its figures (a stock pair's value with the cost privilege only), as
+    payments and lines add theirs (#394), and totals every column its `sums` names."""
+    columns = detail_columns(cost, kind)
     figures = [
         c for c in FIGURE_COLUMNS.get(kind, []) if cost or c.key not in detail.SENSITIVE_VALUES
     ]
     if kind in WAREHOUSE_KINDS:
         columns.append(Column('warehouse', 'Almacén', 'int'))
+    columns = [
+        named
+        for c in columns
+        for named in ([c, NAME_COLUMNS[c.key]] if c.key in NAME_COLUMNS else [c])
+    ]
     rows = []
     for item in result.items:
         values = item.figures.values if item.figures is not None else {}
         if item.figures is not None and item.figures.flags is not None:
             values = {**values, 'flags': ', '.join(item.figures.flags)}
         rows.append(
-            [getattr(item, c.key) for c in columns]
+            [
+                names[NAMED[c.key]].get(getattr(item, NAMED[c.key]))
+                if c.key in NAMED
+                else getattr(item, c.key)
+                for c in columns
+            ]
             + [_figure(values.get(c.key), c.unit) for c in figures]
         )
     columns += figures
@@ -622,7 +689,8 @@ async def build_table(
             )
             if count_only:
                 return result.total, None
-            return result.total, detail_table(result, cost, cover, checked.request.kind)
+            names = await detail_names(db, result.items)
+            return result.total, detail_table(result, cost, cover, checked.request.kind, names)
         case ExportSource.KARDEX:
             found = await kardex.read(db, checked.request, cost=cost, everything=not count_only)
             if count_only:
@@ -887,6 +955,44 @@ def response_of(row: AnalyticsExport, now: datetime) -> AnalyticsExportResponse:
             else None
         ),
     )
+
+
+#: A download's name says what it holds, in the UI's Spanish words (#394): the detail's kind, or
+#: else the source. ASCII only, so the header needs no encoding.
+SOURCE_SLUGS = {
+    ExportSource.QUERY: 'consulta',
+    ExportSource.DASHBOARD: 'tablero',
+    ExportSource.KARDEX: 'kardex',
+    ExportSource.CUSTOMER: 'cliente',
+}
+DETAIL_SLUGS = {
+    DetailKind.ORDERS: 'ventas',
+    DetailKind.LINES: 'partidas',
+    DetailKind.REFUNDS: 'devoluciones',
+    DetailKind.CREDIT_NOTES: 'notas_de_credito',
+    DetailKind.PAYMENTS: 'pagos',
+    DetailKind.STOCK: 'existencias',
+    DetailKind.MOVEMENTS: 'movimientos',
+    DetailKind.RECEIVABLES: 'cartera',
+    DetailKind.INVOICES: 'facturas',
+    DetailKind.UNINVOICED_LINES: 'partidas_sin_facturar',
+    DetailKind.PURCHASES: 'compras',
+    DetailKind.COMMISSION_LINES: 'comisiones',
+}
+
+
+def download_name(row: AnalyticsExport) -> str:
+    """`<what>_<start>_<end>.<format>`, as `pagos_2026-11-01_2026-11-30.csv` (#394). Every source
+    has a period; its dates are ISO, from the stored definition."""
+    request = json.loads(row.definition)['request']
+    source = {code: name for name, code in SOURCE_CODES.items()}[row.source]
+    format_ = {code: name for name, code in FORMAT_CODES.items()}[row.format]
+    slug = (
+        DETAIL_SLUGS[DetailKind(request['kind'])]
+        if source is ExportSource.DETAIL
+        else SOURCE_SLUGS[source]
+    )
+    return f'{slug}_{request["start"]}_{request["end"]}.{format_.value}'
 
 
 async def read_file(row: AnalyticsExport) -> bytes:

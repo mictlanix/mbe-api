@@ -7,9 +7,9 @@ with FastAPI's 422 and the allowed values are published in OpenAPI (FR-011).
 from datetime import date, time
 from decimal import Decimal
 from enum import StrEnum
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 
 from app.core.config import settings
@@ -419,7 +419,9 @@ class AnalyticsQueryRequest(BaseModel):
         'who may see them all (administrators and holders of 101).',
     )
     filters: list[AnalyticsFilter] = []
-    comparison: Comparison | None = None
+    comparison: Comparison | Literal['none'] | None = Field(
+        default=None, description='"none" is the same as omitting it: no comparison (#394).'
+    )
     vat: VatTreatment = VatTreatment.EXCLUDED
     sort: str | None = Field(
         default=None, description='A requested measure or dimension key; "-" prefix = descending.'
@@ -428,6 +430,11 @@ class AnalyticsQueryRequest(BaseModel):
     stock_options: StockOptions | None = Field(
         default=None, description='Inventory measures only; omitted gives the defaults.'
     )
+
+    @field_validator('comparison')
+    @classmethod
+    def _none_is_omitted(cls, value: Comparison | str | None) -> Comparison | None:
+        return None if value == 'none' else value
 
 
 class AnalyticsKey(BaseModel):
@@ -543,7 +550,9 @@ class AnalyticsDetailFigures(BaseModel):
         'scheme, sales_order, sales_order_detail, customer_refund_detail, order_date, paid_date, '
         'product, label, label_name, label_rate, participation, participation_name, '
         'participation_rate, rate, price, base, share, full_commission, amount | purchases: '
-        'supplier, supplier_name, unit_price, previous_price, change, change_pct, received'
+        'supplier, supplier_name, unit_price, previous_price, change, change_pct, received | '
+        'payments (#394): reference, cash_session, verified, currency | lines (#394): '
+        'unit_price, discount, vat, order_date'
     )
     flags: list[DetailFlag] | None = Field(
         default=None,
@@ -571,6 +580,11 @@ class AnalyticsDetailItem(BaseModel):
     customer: int | None
     customer_name: str | None
     salesperson: int | None
+    salesperson_name: str | None = Field(
+        default=None,
+        description="The salesperson's first and last name, whoever reads them (#394, #395); null "
+        'when `salesperson` is, or if the employee row is gone.',
+    )
     product: int | None
     product_code: str | None
     product_name: str | None
@@ -592,7 +606,7 @@ class AnalyticsDetailItem(BaseModel):
     payment_method: int | None
     warehouse: int | None = Field(default=None, description='Stock, movements and purchases.')
     figures: AnalyticsDetailFigures | None = Field(
-        default=None, description="Spec 038 kinds: the kind's own columns."
+        default=None, description="Spec 038 kinds, payments and lines: the kind's own columns."
     )
 
 
