@@ -283,6 +283,14 @@ MEASURES: dict[MeasureKey, Measure] = {
             definition='−Σ negative ledger quantities in the period.',
         ),
         _measure(
+            MeasureKey.UNITS_IN_VALUE, 'Units in value', 'money', _MOVE, family=_INVENTORY,
+            sensitive=True, definition='Σ positive ledger quantities × cost. ' + AT_CURRENT_COST,
+        ),
+        _measure(
+            MeasureKey.UNITS_OUT_VALUE, 'Units out value', 'money', _MOVE, family=_INVENTORY,
+            sensitive=True, definition='−Σ negative ledger quantities × cost. ' + AT_CURRENT_COST,
+        ),
+        _measure(
             MeasureKey.MOVEMENT_DOCUMENTS, 'Movement documents', 'count', _MOVE,
             family=_INVENTORY, definition='Distinct documents (source, reference) in the period.',
         ),
@@ -594,8 +602,10 @@ DIMENSIONS: dict[DimensionKey, Dimension] = {
             DimensionKey.PAYMENT_METHOD, 'Payment method', REFUSED, REFUSED, REFUSED, COLUMN
         ),
         # Spec 038
+        # Sale and refund lines carry their warehouse, so cost of sales and turnover split by it
+        # (#387); credit notes and payments have none.
         _dimension(
-            DimensionKey.WAREHOUSE, 'Warehouse', REFUSED, REFUSED, REFUSED, REFUSED,
+            DimensionKey.WAREHOUSE, 'Warehouse', COLUMN, COLUMN, REFUSED, REFUSED,
             also=(*_STOCK_FACTS, _PURCH),
         ),
         _dimension(
@@ -642,8 +652,11 @@ DIMENSIONS: dict[DimensionKey, Dimension] = {
 
 #: Dimensions that split an order across rows: an order with two products counts in both.
 LINE_DIMENSIONS = frozenset(
-    {DimensionKey.PRODUCT, DimensionKey.BRAND, DimensionKey.MODEL, DimensionKey.LABEL}
-)
+    {
+        DimensionKey.PRODUCT, DimensionKey.BRAND, DimensionKey.MODEL, DimensionKey.LABEL,
+        DimensionKey.WAREHOUSE,
+    }
+)  # fmt: skip
 
 
 def applicable(measure: MeasureKey, dimension: DimensionKey) -> bool:

@@ -149,6 +149,22 @@ async def test_stock_value_needs_the_cost_privilege(
     assert sorted(g['system_object'] for g in body['params']['required']) == list(COST)
 
 
+async def test_sorting_stock_by_value_needs_the_cost_privilege(
+    http: AsyncClient,
+    db: AsyncSession,  # noqa: F811
+) -> None:
+    """The order alone would tell the values apart (#387)."""
+    await grant(db, STOCK_REPORT)
+    body = {'kind': 'stock', **MAY}
+
+    by_cover = await http.post(f'{BASE}/detail', json=body | {'sort': '-cover'})
+    by_value = await http.post(f'{BASE}/detail', json=body | {'sort': '-value'})
+
+    assert by_cover.status_code == 200, by_cover.text
+    problem = assert_problem(by_value, 403, 'auth.forbidden')
+    assert sorted(g['system_object'] for g in problem['params']['required']) == list(COST)
+
+
 async def test_facility_scope_is_the_warehouses_facility(
     http: AsyncClient,
     db: AsyncSession,  # noqa: F811
@@ -398,10 +414,12 @@ async def test_the_customer_export_gives_the_responses_figures(
 #: Measures the catalog marks sensitive, read from it so a new one is swept without editing this.
 SENSITIVE = {key.value for key, measure in MEASURES.items() if measure.sensitive}
 #: Item fields that are cost anywhere they appear (detail items, kardex).
-COST_FIELDS = {'cost', 'margin', 'unit_cost'}
+COST_FIELDS = {
+    'cost', 'margin', 'unit_cost', 'movement_value', 'opening_value', 'closing_value',
+}  # fmt: skip
 #: The XLSX headers of the same: sensitive measure labels and the cost columns.
 SENSITIVE_LABELS = {MEASURES[MeasureKey(k)].label for k in SENSITIVE} | {
-    'Costo', 'Margen', 'Costo unitario',
+    'Costo', 'Margen', 'Costo unitario', 'Valor del movimiento', 'Valor inicial', 'Valor final',
 }  # fmt: skip
 #: Where `value` is a stock pair's value at current cost (and nowhere else: a dashboard tile's or
 #: the customer 360 export's `value` is what the caller may see).

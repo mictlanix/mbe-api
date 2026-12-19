@@ -43,7 +43,7 @@ from app.schemas.analytics import (
     StockOptions,
     VatTreatment,
 )
-from app.services import accounts_service
+from app.services import accounts_service, kardex_service
 from app.services.analytics import facts
 from app.services.analytics.catalog import (
     BALANCE_FACTS,
@@ -663,6 +663,8 @@ def derive(
         MeasureKey.UNCOSTED_QUANTITY: quantity(sums.get('stock.uncosted_qty', 0) or 0),
         MeasureKey.UNITS_IN: quantity(sums.get('movement.units_in', 0) or 0),
         MeasureKey.UNITS_OUT: quantity(sums.get('movement.units_out', 0) or 0),
+        MeasureKey.UNITS_IN_VALUE: money(get('movement.in_value_c')),
+        MeasureKey.UNITS_OUT_VALUE: money(get('movement.out_value_c')),
         MeasureKey.MOVEMENT_DOCUMENTS: Decimal(get('movement.documents')),
         # Spec 038: commissions (research R11)
         MeasureKey.COMMISSION: money(get('commission.commission_c')),
@@ -875,7 +877,7 @@ async def resolve_labels(
             continue
         match dimension:
             case DimensionKey.FACILITY:
-                rows = select(Facility.facility_id, Facility.code).where(
+                rows = select(Facility.facility_id, Facility.name).where(
                     Facility.facility_id.in_(ids)
                 )
             case DimensionKey.POINT_OF_SALE:
@@ -928,6 +930,8 @@ def key_label(
                 return str(value)
         case DimensionKey.CASH_SESSION:
             return f'#{value}'
+        case DimensionKey.MOVEMENT_TYPE:
+            return kardex_service.source_name(value)
     return str(value)
 
 

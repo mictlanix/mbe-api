@@ -301,6 +301,42 @@ async def test_date_at_each_grain(
     assert [r['keys'][0]['value'] for r in result['rows']] == expected
 
 
+async def test_each_grain_buckets_after_another_on_the_same_engine(
+    client: AsyncClient, db: AsyncSession
+) -> None:
+    """#386: the grains share one engine's compiled-SQL cache, so a later grain must not reuse an
+    earlier grain's date expression. Net sales without VAT are 100 per 116 sold."""
+    for at, price in (
+        (datetime(2026, 3, 30, 10, 0), '116'),  # Monday
+        (datetime(2026, 3, 31, 10, 0), '232'),
+        (datetime(2026, 4, 2, 10, 0), '348'),  # same ISO week as March 30
+        (datetime(2026, 4, 6, 10, 0), '464'),  # Monday
+        (datetime(2026, 6, 3, 10, 0), '580'),  # Wednesday; its week starts June 1
+    ):
+        await sale(db, at, [L('1', price)])
+    expected = {
+        'day': {
+            '2026-03-30': '100.00', '2026-03-31': '200.00', '2026-04-02': '300.00',
+            '2026-04-06': '400.00', '2026-06-03': '500.00',
+        },
+        'week': {'2026-03-30': '600.00', '2026-04-06': '400.00', '2026-06-01': '500.00'},
+        'month': {'2026-03-01': '300.00', '2026-04-01': '700.00', '2026-06-01': '500.00'},
+        'quarter': {'2026-01-01': '300.00', '2026-04-01': '1200.00'},
+        'year': {'2026-01-01': '1500.00'},
+    }  # fmt: skip
+
+    for grain, buckets in expected.items():
+        result = await _query(
+            client, measures=['net_sales'], dimensions=['date'], grain=grain,
+            start='2026-03-01', end='2026-06-30',
+        )  # fmt: skip
+
+        assert result['definition']['grain'] == grain
+        got = {r['keys'][0]['value']: r['values']['net_sales'] for r in result['rows']}
+        assert got == buckets, grain
+        assert result['totals']['values']['net_sales'] == '1500.00'
+
+
 async def test_weekday_by_hour(client: AsyncClient, month: None) -> None:
     result = await _query(client, measures=['orders'], dimensions=['weekday', 'hour'], **MAY)
 

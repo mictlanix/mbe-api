@@ -1,5 +1,6 @@
 """Checks that a detail export of a spec 038 kind holds what the screen shows (spec 037's rule):
-the same items in the same order, with the warehouse and every `figures.values` column."""
+the same items in the same order, with the warehouse, every `figures.values` column and a stock
+pair's flags."""
 
 import csv
 import io
@@ -44,6 +45,8 @@ async def assert_export_matches(client: AsyncClient, detail: dict) -> list[dict[
             expected.pop('warehouse')
         for key, value in item['figures']['values'].items():
             expected.setdefault(key, value)
+        if item['figures'].get('flags') is not None:
+            expected.setdefault('flags', ', '.join(item['figures']['flags']))
         assert set(expected) <= set(header), sorted(set(expected) - set(header))
         assert {k: line[k] for k in expected} == {k: _shown(v) for k, v in expected.items()}
     assert lines[-1][header[0]] == 'TOTAL'

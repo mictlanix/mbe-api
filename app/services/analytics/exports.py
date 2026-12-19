@@ -304,6 +304,7 @@ FIGURE_COLUMNS = {
         Column('suggested', 'Sugerido', 'quantity'),
         Column('last_movement', 'Último movimiento', 'datetime'),
         Column('value', 'Valor', 'money'),
+        Column('flags', 'Alertas', 'text'),
     ],
     DetailKind.MOVEMENTS: [
         Column('movement_type', 'Tipo', 'int'),
@@ -401,6 +402,8 @@ def detail_table(
     rows = []
     for item in result.items:
         values = item.figures.values if item.figures is not None else {}
+        if item.figures is not None and item.figures.flags is not None:
+            values = {**values, 'flags': ', '.join(item.figures.flags)}
         rows.append(
             [getattr(item, c.key) for c in columns]
             + [_figure(values.get(c.key), c.unit) for c in figures]
@@ -434,12 +437,22 @@ def kardex_table(
         Column('balance', 'Saldo', 'quantity'),
     ]
     if cost:
-        columns.append(Column('value', 'Valor', 'money'))
+        columns += [
+            Column('value', 'Valor', 'money'),
+            Column('movement_value', 'Valor del movimiento', 'money'),
+        ]
     rows = [[getattr(row, c.key) for c in columns] for row in result.rows]
+    moved_value = (
+        None
+        if result.closing_value is None or result.opening_value is None
+        else result.closing_value - result.opening_value
+    )
     totals = [
         'TOTAL' if c.key == 'date' else
         result.closing - result.opening if c.key == 'quantity' else
-        result.closing if c.key == 'balance' else None
+        result.closing if c.key == 'balance' else
+        result.closing_value if c.key == 'value' else
+        moved_value if c.key == 'movement_value' else None
         for c in columns
     ]  # fmt: skip
     columns[0] = Column('date', 'Fecha', 'text')
@@ -447,11 +460,18 @@ def kardex_table(
         ('Producto', str(result.product)),
         ('Almacén', str(result.warehouse)),
         ('Saldo inicial', format(result.opening, 'f')),
+        ('Entradas', format(result.units_in, 'f')),
+        ('Salidas', format(result.units_out, 'f')),
         *cover,
     ]
     if cost:
         unit = '' if result.unit_cost is None else format(result.unit_cost, 'f')
         lines.append(('Costo unitario', unit or 'Sin costo'))
+        for label, amount in (
+            ('Valor inicial', result.opening_value),
+            ('Valor final', result.closing_value),
+        ):
+            lines.append((label, 'Sin costo' if amount is None else format(amount, 'f')))
     return Table('Kardex', columns, rows, totals, lines)
 
 
