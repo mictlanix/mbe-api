@@ -489,10 +489,17 @@ class AnalyticsDetailRequest(BaseModel):
     )
     vat: VatTreatment = VatTreatment.EXCLUDED
     sort: str | None = Field(
-        default=None, description='date | amount | document; "-" = descending (default -date)'
+        default=None,
+        description='date | amount | document, and for stock value (cost privilege), cover, '
+        'suggested and name; "-" = descending (default -date)',
     )
     skip: int = Field(default=0, ge=0)
     limit: int = Field(default=20, ge=1, le=100)
+    search: str | None = Field(
+        default=None,
+        description='Stock only: the pairs of the products the products search finds (code, '
+        'name, model, SKU or brand containing it, or the exact barcode).',
+    )
     price_change_pct: int | None = Field(
         default=None,
         ge=0,
@@ -513,6 +520,11 @@ class AnalyticsDetailRequest(BaseModel):
                     'kind': self.kind.value,
                 },
             )
+        if self.search is not None and self.kind is not DetailKind.STOCK:
+            raise PydanticCustomError(
+                'analytics_search_kind', 'search applies to stock, not {kind}',
+                {'kind': self.kind.value},
+            )  # fmt: skip
         return self
 
 
@@ -530,6 +542,11 @@ class AnalyticsDetailFigures(BaseModel):
         'product, label, label_name, label_rate, participation, participation_name, '
         'participation_rate, rate, price, base, share, full_commission, amount | purchases: '
         'supplier, supplier_name, unit_price, previous_price, change, change_pct, received'
+    )
+    flags: list[DetailFlag] | None = Field(
+        default=None,
+        description='stock: the flags that select the pair (stock_out, below_reorder, dead, slow, '
+        'uncosted), at the default stock options; null for other kinds.',
     )
 
 
