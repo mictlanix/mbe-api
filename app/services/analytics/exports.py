@@ -304,6 +304,7 @@ FIGURE_COLUMNS = {
         Column('suggested', 'Sugerido', 'quantity'),
         Column('last_movement', 'Último movimiento', 'datetime'),
         Column('value', 'Valor', 'money'),
+        Column('flags', 'Alertas', 'text'),
     ],
     DetailKind.MOVEMENTS: [
         Column('movement_type', 'Tipo', 'int'),
@@ -401,6 +402,8 @@ def detail_table(
     rows = []
     for item in result.items:
         values = item.figures.values if item.figures is not None else {}
+        if item.figures is not None and item.figures.flags is not None:
+            values = {**values, 'flags': ', '.join(item.figures.flags)}
         rows.append(
             [getattr(item, c.key) for c in columns]
             + [_figure(values.get(c.key), c.unit) for c in figures]

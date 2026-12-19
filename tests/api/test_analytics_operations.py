@@ -149,6 +149,22 @@ async def test_stock_value_needs_the_cost_privilege(
     assert sorted(g['system_object'] for g in body['params']['required']) == list(COST)
 
 
+async def test_sorting_stock_by_value_needs_the_cost_privilege(
+    http: AsyncClient,
+    db: AsyncSession,  # noqa: F811
+) -> None:
+    """The order alone would tell the values apart (#387)."""
+    await grant(db, STOCK_REPORT)
+    body = {'kind': 'stock', **MAY}
+
+    by_cover = await http.post(f'{BASE}/detail', json=body | {'sort': '-cover'})
+    by_value = await http.post(f'{BASE}/detail', json=body | {'sort': '-value'})
+
+    assert by_cover.status_code == 200, by_cover.text
+    problem = assert_problem(by_value, 403, 'auth.forbidden')
+    assert sorted(g['system_object'] for g in problem['params']['required']) == list(COST)
+
+
 async def test_facility_scope_is_the_warehouses_facility(
     http: AsyncClient,
     db: AsyncSession,  # noqa: F811

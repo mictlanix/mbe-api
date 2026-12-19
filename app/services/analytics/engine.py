@@ -43,6 +43,7 @@ from app.schemas.analytics import (
     StockOptions,
     VatTreatment,
 )
+from app.services import kardex_service
 from app.services.analytics import facts
 from app.services.analytics.catalog import (
     BALANCE_FACTS,
@@ -876,7 +877,7 @@ async def resolve_labels(
             continue
         match dimension:
             case DimensionKey.FACILITY:
-                rows = select(Facility.facility_id, Facility.code).where(
+                rows = select(Facility.facility_id, Facility.name).where(
                     Facility.facility_id.in_(ids)
                 )
             case DimensionKey.POINT_OF_SALE:
@@ -929,6 +930,8 @@ def key_label(
                 return str(value)
         case DimensionKey.CASH_SESSION:
             return f'#{value}'
+        case DimensionKey.MOVEMENT_TYPE:
+            return kardex_service.source_name(value)
     return str(value)
 
 
