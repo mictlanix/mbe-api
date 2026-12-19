@@ -289,6 +289,8 @@ async def execute(
     unnamed = [
         i for i in response.items if i.salesperson is not None and i.salesperson_name is None
     ]
+    if not unnamed:  # commission lines come named already (#395)
+        return response
     employees = await fk_expansion.batch_fetch(
         db, Employee, Employee.employee_id, (i.salesperson for i in unnamed)
     )
