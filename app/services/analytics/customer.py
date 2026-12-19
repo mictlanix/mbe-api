@@ -3,7 +3,9 @@
 Every section is an `engine.run` of a query definition with the customer's filter forced, so each
 equals `POST /analytics/query` for the definition it echoes. Orders per month is the `orders`
 measure over the 12 months up to `end`, and days between orders the same window's days ÷ that
-count; the credit limit and utilization are spec 033's.
+count; the credit limit and utilization are spec 033's. The receivable figures are at `end` as
+the query reads a balance: today live, an earlier day at the stored month-end on or before it
+(#388).
 """
 
 from datetime import date, datetime, timedelta
@@ -35,7 +37,7 @@ MONTHS = 12
 #: The response's figures; each stays null when the caller lacks its family.
 FIGURES = (
     'sales', 'receivable', 'top_products', 'last_purchase', 'orders_per_month',
-    'days_between_orders', 'credit_limit', 'credit_utilization',
+    'days_between_orders', 'credit_limit', 'credit_utilization', 'owed_company',
 )  # fmt: skip
 
 
@@ -113,21 +115,32 @@ async def build(
         figures['last_purchase'] = await last_purchase(
             db, request.customer, since, request.end, facility
         )
-    if Family.RECEIVABLES in held:
-        today = local_now().date()
+    today = local_now().date()
+    moment = min(request.end, today)
+    # Before the stored month-ends there is no balance to read: the figures stay null.
+    readable = moment == today or (
+        facts.month_end_on_or_before(moment) >= engine.RECEIVABLE_HISTORY_START
+    )
+    if Family.RECEIVABLES in held and readable:
+        moment = engine.receivable_moment(moment, today)
         figures['receivable'] = await run(
             measures=[
                 MeasureKey.RECEIVABLE, MeasureKey.RECEIVABLE_CURRENT, MeasureKey.RECEIVABLE_OVERDUE,
             ],
-            dimensions=[DimensionKey.AGING_BUCKET], start=today, end=today,
+            dimensions=[DimensionKey.AGING_BUCKET], start=moment, end=moment,
         )  # fmt: skip
         summary = (
             await accounts_service.detail(
-                db, accounts_service.CUSTOMERS, request.customer, facility=facility
-            )
+                db,
+                accounts_service.CUSTOMERS,
+                request.customer,
+                facility=facility,
+                as_of=None if moment == today else moment,
+            )  # fmt: skip
         )['summary']
         figures['credit_limit'] = summary['credit_limit']
         figures['credit_utilization'] = summary['utilization']
+        figures['owed_company'] = summary['owed_company']
     return AnalyticsCustomerResponse(
         as_of=local_now(),
         customer=customer.customer_id,

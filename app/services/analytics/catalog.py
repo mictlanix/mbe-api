@@ -410,6 +410,8 @@ MEASURES: dict[MeasureKey, Measure] = {
             MeasureKey.CREDIT_UTILIZATION, 'Credit utilization', 'ratio', _RECV,
             family=_RECEIVABLES, kind=_BAL, additive=False,
             definition='Receivable ÷ credit limit, over customers with a limit; null without one. '
+            "A limit is the customer's, company-wide; for one facility this is its receivable ÷ "
+            "those limits, where spec 033's utilization reads owed across every facility. "
             + RECEIVABLE_CAVEAT,
         ),
         _measure(

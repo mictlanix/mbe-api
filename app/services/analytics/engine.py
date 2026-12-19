@@ -211,6 +211,17 @@ RECEIVABLE_HISTORY_START = date(2025, 1, 31)
 MONTH_END_MEASURES = frozenset({MeasureKey.DSO, MeasureKey.CEI})
 
 
+def receivable_moment(day: date, today: date) -> date:
+    """The moment a receivable balance at the end of `day` is read at, as the query reads it (R8):
+    today live, a later day too; else the stored month-end on or before `day`, which before the
+    receivables history is `analytics.before_history` (#388)."""
+    if day >= today:
+        return today
+    moment = facts.month_end_on_or_before(day)
+    history_guard([MeasureKey.RECEIVABLE], moment, moment)
+    return moment
+
+
 def history_guard(measures: Iterable[MeasureKey], start: date, end: date) -> None:
     """Refuse a period reaching before a history the measures read (spec 038, R3, R8).
 

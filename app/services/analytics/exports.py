@@ -508,6 +508,7 @@ def customer_table(result: AnalyticsCustomerResponse, cover: list[tuple[str, str
         figures += [
             ('credit_limit', result.credit_limit),
             ('credit_utilization', result.credit_utilization),
+            ('owed_company', result.owed_company),
         ]
     rows += [['customer', '', key, value, None] for key, value in figures]
     lines = [('Cliente', f'{result.customer} {result.customer_name}'), *cover]

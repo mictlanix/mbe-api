@@ -399,7 +399,7 @@ async def test_the_customer_export_gives_the_responses_figures(
                 expected[(name, label, measure)] = (value or '', before or '')
     for figure in (
         'last_purchase', 'orders_per_month', 'days_between_orders', 'credit_limit',
-        'credit_utilization',
+        'credit_utilization', 'owed_company',
     ):
         value = body[figure]
         if figure == 'last_purchase' and value:

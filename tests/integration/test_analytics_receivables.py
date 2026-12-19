@@ -20,6 +20,7 @@ from app.jobs import snapshot_receivables as job
 from app.models.customer import Customer
 from app.models.inventory import InventoryReceipt
 from app.models.purchases import PurchaseOrder, PurchaseOrderDetail, SupplierBalanceCutoff
+from app.models.sales import CustomerPayment, SalesOrderPayment
 from app.models.supplier import Supplier
 from app.schemas.analytics import MeasureKey
 from app.services import accounts_service
@@ -296,6 +297,130 @@ async def test_by_month_each_bucket_holds_its_month_end(
         ('2026-03-01',): Decimal('2300.00'),
     }
     assert body['totals']['values']['receivable'] == '2300.00'
+
+
+# ── As of a month-end on spec 033's routes (#388) ─────────────────────────────
+
+AR = '/api/v1/accounts-receivable'
+
+
+async def _accounts(client: AsyncClient, **params: object) -> dict:
+    response = await client.get(AR, params=params)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+async def test_accounts_receivable_as_of_a_month_end_equals_the_query(
+    client: AsyncClient, db: AsyncSession, march: dict[str, int]
+) -> None:
+    """The stored month-end, not today's balances: an application dated in March but recorded
+    after the snapshot changes neither."""
+    await apply(db, march['second'], '500', datetime(2026, 3, 28, 12))
+
+    body = await _accounts(client, as_of='2026-03-31')
+    query = await _query(client, 'receivable', dimensions=['customer', 'aging_bucket'], **MARCH)
+
+    assert body['as_of'] == '2026-03-31'
+    (row,) = body['items']
+    expected = {bucket: value for (_, bucket), value in _by_keys(query, 'receivable').items()}
+    assert {k: Decimal(v) for k, v in row['buckets'].items() if Decimal(v)} == expected
+    assert (row['owed'], row['overdue']) == ('2300.00', '400.00')
+    assert row['owed'] == query['totals']['values']['receivable']
+    assert row['oldest'] == '2026-02-10T09:00:00'
+    assert (row['owed_company'], row['utilization']) == ('2300.00', '0.4600')
+    assert (await _accounts(client))['items'][0]['owed'] == '1800.00', 'today: 500 more paid'
+
+
+async def test_accounts_receivable_mid_month_reads_the_month_end_before(
+    client: AsyncClient, march: dict[str, int]
+) -> None:
+    body = await _accounts(client, as_of='2026-03-15')
+
+    assert body['as_of'] == '2026-02-28'
+    assert [row['owed'] for row in body['items']] == ['1000.00']
+    assert body['totals']['owed'] == '1000.00'
+
+
+async def test_accounts_receivable_as_of_today_or_later_is_live(
+    client: AsyncClient, march: dict[str, int]
+) -> None:
+    live = await _accounts(client)
+    later = await _accounts(client, as_of=(TODAY + timedelta(days=3)).isoformat())
+
+    assert live['as_of'] == later['as_of'] == TODAY.isoformat()
+    assert live['items'] == later['items']
+
+
+async def test_accounts_receivable_credit_is_the_payments_left_at_the_month_end(
+    client: AsyncClient, db: AsyncSession, march: dict[str, int]
+) -> None:
+    """A March payment applied in April was all credit at March's end; an April one wasn't yet."""
+    march_payment = await _payment(db, '300', datetime(2026, 3, 10, 9))
+    await _payment(db, '50', datetime(2026, 4, 10, 9))
+    db.add(
+        SalesOrderPayment(
+            sales_order=march['second'], customer_payment=march_payment, amount=Decimal('100'),
+            amount_change=Decimal('0'), applier=1, date=datetime(2026, 4, 5, 9), confirmed=True,
+            cancelled=False,
+        )  # fmt: skip
+    )
+    await db.commit()
+
+    (row,) = (await _accounts(client, as_of='2026-03-31'))['items']
+
+    assert (row['credit'], row['net']) == ('300.00', '2000.00')
+
+
+async def test_accounts_receivable_before_the_history_is_refused(client: AsyncClient) -> None:
+    response = await client.get(AR, params={'as_of': '2025-01-30'})
+
+    body = assert_problem(response, 422, 'analytics.before_history')
+    assert body['params']['requested'] == '2024-12-31'
+
+
+async def test_the_customer_route_reads_the_receivable_at_a_past_end(
+    client: AsyncClient, march: dict[str, int]
+) -> None:
+    response = await client.get(f'{URL}/customers/1', params=MARCH)
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    receivable = body['receivable']
+    assert (receivable['definition']['start'], receivable['definition']['end']) == (
+        '2026-03-31', '2026-03-31',
+    )  # fmt: skip
+    assert receivable['totals']['values']['receivable'] == '2300.00'
+    accounts = (await _accounts(client, as_of='2026-03-31'))['items'][0]
+    assert body['owed_company'] == accounts['owed_company'] == '2300.00'
+    assert body['credit_utilization'] == accounts['utilization']
+
+    mid = (await client.get(f'{URL}/customers/1', params={**MARCH, 'end': '2026-03-15'})).json()
+    assert mid['receivable']['definition']['end'] == '2026-02-28'
+    assert mid['receivable']['totals']['values']['receivable'] == '1000.00'
+
+
+async def test_before_the_history_the_customer_routes_receivable_is_null(
+    client: AsyncClient, march: dict[str, int]
+) -> None:
+    response = await client.get(
+        f'{URL}/customers/1', params={'start': '2024-12-01', 'end': '2024-12-31'}
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body['receivable'], body['credit_limit'], body['owed_company']) == (None,) * 3
+    assert body['sales'] is not None
+
+
+async def _payment(db: AsyncSession, amount: str, dated: datetime) -> int:
+    payment = CustomerPayment(
+        facility=1, customer=1, amount=Decimal(amount), method=1, date=dated,
+        currency=CurrencyCode.MXN, creator=1, updater=1, creation_time=dated,
+        modification_time=dated, payment_type=2, serial=0,
+    )  # fmt: skip
+    db.add(payment)
+    await db.commit()
+    return payment.customer_payment_id
 
 
 async def test_a_month_end_before_the_history_is_refused(client: AsyncClient) -> None:

@@ -140,13 +140,13 @@ async def test_sales_hold_net_sales_refunds_payments_and_margin_with_comparison(
     )
 
 
-async def test_the_receivable_is_now_by_bucket_and_equals_spec_033(
+async def test_up_to_today_the_receivable_is_now_by_bucket_and_equals_spec_033(
     client: AsyncClient, db: AsyncSession, book: dict[str, int]
 ) -> None:
-    receivable = (await _customer(client))['receivable']
+    today = local_now().date().isoformat()
+    receivable = (await _customer(client, end=today))['receivable']
     summary = await _spec_033(db)
 
-    today = local_now().date().isoformat()
     assert (receivable['definition']['start'], receivable['definition']['end']) == (today, today)
     assert receivable['definition']['dimensions'] == ['aging_bucket']
     totals = receivable['totals']['values']
@@ -214,11 +214,27 @@ async def test_days_between_orders_need_two_orders(
 async def test_credit_limit_and_utilization_are_spec_033s(
     client: AsyncClient, db: AsyncSession, book: dict[str, int]
 ) -> None:
-    body = await _customer(client)
+    body = await _customer(client, end=local_now().date().isoformat())
     summary = await _spec_033(db)
 
     assert Decimal(body['credit_limit']) == summary['credit_limit'] == Decimal('50000')
     assert Decimal(body['credit_utilization']) == summary['utilization'] == Decimal('0.028')
+    assert Decimal(body['owed_company']) == summary['owed_company'] == Decimal('1400.00')
+
+
+async def test_a_past_end_reads_its_month_end(
+    client: AsyncClient, db: AsyncSession, book: dict[str, int]
+) -> None:
+    """May's end isn't stored here, so it holds nothing: not today's 1400 (#388)."""
+    body = await _customer(client)
+
+    receivable = body['receivable']
+    assert (receivable['definition']['start'], receivable['definition']['end']) == (
+        '2026-05-31', '2026-05-31',
+    )  # fmt: skip
+    assert receivable['totals']['values']['receivable'] == '0.00'
+    assert Decimal(body['credit_limit']) == Decimal('50000')
+    assert Decimal(body['owed_company']) == 0
 
 
 # ── Privileges and scope ──────────────────────────────────────────────────────
