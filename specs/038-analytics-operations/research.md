@@ -177,7 +177,9 @@ Two dimensions name a person:
 - **Measures:** commission (Σ amount), base (Σ the line's price × quantity), and lines (count).
 - **Detail:** the `commission_lines` detail kind lists the lines themselves, with every field a salesperson needs to recompute one.
 
-**Own commissions**: a caller without 112 who is a commission agent (`commission_agent.employee = current.employee_id`) gets their own lines only: the engine forces a filter on agent = self. Anyone else without 112 is refused (`auth.forbidden`).
+**Own commissions**: a caller without 112 who is a commission agent (`commission_agent.employee = current.employee_id`) gets their own lines only: the engine forces a filter on agent = self. Anyone else without 112 is refused (`auth.forbidden`). `commission_service.own_commissions` is the one predicate: the analytics apply it, and `UserResponse.reads_own_commissions_only` reports it (mictlanix/mbe-api#395).
+
+**Every agent, every facility** (mictlanix/mbe-api#395, decided by the user: spec 078 wins): a holder of 112 is not facility-scoped for the commissions family, so the query, the `commission_lines` detail and their exports show every agent, as `GET /commissions/periods/{y}/{m}` does. The exemption is per family: in a query that mixes families, the other measures keep the caller's scope, and naming another facility is still refused there.
 
 **Performance**: a live `compute` of one month runs spec 025's candidate query. It is timed during implementation; closed months read stored rows. A 12-month query mostly reads stored months once periods are closed. None are closed on mbe_dev today, so all would be live there. Timed read-only on mbe_dev: `compute` takes about 3.5 s per open month (2.75 s in `_candidates`), so reading each month once per slice, one after another (24 calls for 12 months, 48 with a comparison), took about 85 s. So a request reads each distinct month once, before the slices run (rows, totals and the comparison share them), and reads the months concurrently, each on its own session, as the dashboard runs its facts (037 R9); the in-order deduction of open months runs afterwards, in month order. A 12-month query now makes 12 `read_period` calls, 24 with a comparison, and the `commission_lines` detail 12.
 
@@ -293,7 +295,7 @@ Facility scope:
 - receivables: the order's facility;
 - payables and purchases: the facility of the PO lines' warehouse. `purchase_order` has neither a facility nor a warehouse column (the header warehouse is the purchase request's); a PO line carries its request line's warehouse, or the request header's when the line had none. For payables, a PO whose lines span facilities takes the lowest facility id, and one with no line warehouse is visible only to callers with no facility scope. The purchase line fact places each line by its own warehouse's facility, so a PO split across facilities counts in each for its own lines; a line with no warehouse is visible only to callers with no facility scope;
 - fiscal: the issuing facility;
-- commissions: the facility of the agent's user record (`user.employee` = the line's `salesperson`). An agent with no user is visible only to callers with no facility scope.
+- commissions: the facility of the agent's user record (`user.employee` = the line's `salesperson`). An agent with no user is visible only to callers with no facility scope. A holder of 112 has none for this family (R11, mictlanix/mbe-api#395).
 
 ## R18. Performance
 

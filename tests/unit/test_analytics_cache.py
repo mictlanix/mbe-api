@@ -46,6 +46,7 @@ def test_scope_and_visibility_never_share_an_entry() -> None:
     assert cache.key('query', definition, None, ['sales']) != base
     assert cache.key('query', definition, 1, ['sales', 'cost']) != base
     assert cache.key('dashboard', definition, 1, ['sales']) != base
+    assert cache.key('query', definition, 1, ['sales'], {'commissions': None}) != base  # #395
     assert cache.key('query', definition, 1, ['sales']) == base
 
 

@@ -25,7 +25,6 @@ from app.core.deps import CurrentUser, can_see_every_facility, forbidden, has_an
 from app.core.error_codes import ErrorCode
 from app.core.errors import DomainError
 from app.enums import AccessRight, PaymentMethod, SystemObject
-from app.models.commission import CommissionAgent
 from app.models.core import Employee, Facility, Label, PointSale
 from app.models.customer import Customer
 from app.models.product import Product
@@ -43,7 +42,7 @@ from app.schemas.analytics import (
     StockOptions,
     VatTreatment,
 )
-from app.services import accounts_service, kardex_service
+from app.services import accounts_service, commission_service, kardex_service
 from app.services.analytics import facts
 from app.services.analytics.catalog import (
     BALANCE_FACTS,
@@ -118,24 +117,20 @@ async def families(db: AsyncSession, current: CurrentUser) -> set[Family]:
         for family, objects in FAMILY_PRIVILEGES.items()
         if await has_any_privilege(db, current.user_id, [(o, AccessRight.READ) for o in objects])
     }
-    if Family.COMMISSIONS not in held and await is_agent(db, current.employee_id):
+    if Family.COMMISSIONS not in held and await commission_service.is_agent(
+        db, current.employee_id
+    ):
         held.add(Family.COMMISSIONS)
     return held
 
 
-async def is_agent(db: AsyncSession, employee: int) -> bool:
-    return await db.get(CommissionAgent, employee) is not None
-
-
-async def own_commissions(db: AsyncSession, current: CurrentUser) -> int | None:
-    """The agent whose commissions alone the caller may read: their own, when they are a commission
-    agent without 112 (spec 038, R11). None when they read every agent's, or none at all."""
-    if current.administrator:
-        return None
-    grant = (SystemObject.COMMISSIONS_BY_SALES_PERSON, AccessRight.READ)
-    if await has_any_privilege(db, current.user_id, [grant]):
-        return None
-    return current.employee_id if await is_agent(db, current.employee_id) else None
+async def unscoped(db: AsyncSession, current: CurrentUser) -> set[Family]:
+    """The families the caller reads from every facility, whatever their own scope (#395): the
+    commissions of a holder of 112, as spec 078's month shows every agent. An agent's own lines,
+    and every other family, keep the facility scope."""
+    if await commission_service.reads_every_agent(db, current):
+        return {Family.COMMISSIONS}
+    return set()
 
 
 def only_agent(filters: Sequence[AnalyticsFilter], agent: int) -> list[AnalyticsFilter]:
@@ -1031,6 +1026,8 @@ class Prepared:
     families: set[Family]
     #: The business day balances are read up to (spec 038): no balance moment is later.
     today: date = field(default_factory=lambda: local_now().date())
+    #: A family's scope where it is not `facility`: the facility named, or None for all (#395).
+    scopes: dict[Family, int | None] = field(default_factory=dict)
 
 
 async def prepare(
@@ -1043,11 +1040,16 @@ async def prepare(
     held = await check_privileges(db, current, definition.measures)
     definition = await commission_definition(db, definition, current)
     definition = receivable_definition(definition, local_now().date())
-    facility = await resolve_scope(db, current, definition.facility)
     filters = parse_filters(definition.filters)
+    asked = {MEASURES[m].family for m in definition.measures}
+    apart = asked & await unscoped(db, current)
+    if apart and apart == asked:  # only families read from every facility: none is scoped (#395)
+        return Prepared(definition, filters, definition.facility, held)
+    facility = await resolve_scope(db, current, definition.facility)
     await check_facility_filters(db, current, filters)
     normalized = definition.model_copy(update={'facility': facility})
-    return Prepared(normalized, filters, facility, held)
+    scopes = {family: definition.facility for family in apart}
+    return Prepared(normalized, filters, facility, held, scopes=scopes)
 
 
 def receivable_definition(definition: AnalyticsQueryRequest, today: date) -> AnalyticsQueryRequest:
@@ -1074,7 +1076,7 @@ async def commission_definition(
         return definition
     if definition.grain in (Grain.DAY, Grain.WEEK):
         definition = definition.model_copy(update={'grain': Grain.MONTH})
-    agent = await own_commissions(db, current)
+    agent = await commission_service.own_commissions(db, current)
     if agent is not None:
         filters = only_agent(definition.filters, agent)
         definition = definition.model_copy(update={'filters': filters})
@@ -1131,10 +1133,17 @@ def stock_options(definition: AnalyticsQueryRequest) -> StockOptions | None:
     return StockOptions() if set(definition.measures) & STOCK_OPTION_MEASURES else None
 
 
+#: The facts whose scope is their family's, which `Prepared.scopes` may set apart (#395).
+SCOPED_APART = {Fact.COMMISSION: Family.COMMISSIONS}
+
+
 def fact_slice(prepared: Prepared, fact: Fact, slice_: facts.Slice) -> facts.Slice:
     """What `fact` is asked for one of `_slices(prepared)`: a balance fact gets moments in place
     of the slice's dates, and the stock fact its options. The invoice fact counts stamped
-    documents only, unless the request groups or filters by document status (R12)."""
+    documents only, unless the request groups or filters by document status (R12). A fact of a
+    family set apart takes that family's scope (#395)."""
+    if fact in SCOPED_APART and SCOPED_APART[fact] in prepared.scopes:
+        slice_ = replace(slice_, facility=prepared.scopes[SCOPED_APART[fact]])
     if fact is Fact.INVOICE_LINE:
         named = DimensionKey.DOCUMENT_STATUS in prepared.definition.dimensions
         return replace(
