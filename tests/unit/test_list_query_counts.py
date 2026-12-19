@@ -1012,16 +1012,18 @@ class TestSalesDocumentNames:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize('size', PAGE_SIZES)
-    async def test_a_page_of_payments_costs_one_query(self, size: int) -> None:
+    async def test_a_page_of_payments_costs_three_queries(self, size: int) -> None:
+        """The facilities, the cash sessions and their cashiers (#394), whatever the page's size."""
         from app.services import customer_payment_service
 
-        db = _db(_rows([]))
+        sessions = [SimpleNamespace(cash_session_id=i, cashier=i) for i in range(size)]
+        db = _db(_rows(sessions), _rows([]), _rows([]))
 
         await customer_payment_service.attach_names(
-            db, [SimpleNamespace(facility=i) for i in range(size)]
+            db, [SimpleNamespace(facility=i, cash_session=i) for i in range(size)]
         )
 
-        assert db.execute.await_count == 1
+        assert db.execute.await_count == 3
 
     @pytest.mark.asyncio
     async def test_an_expense_voucher_costs_one_query(self) -> None:

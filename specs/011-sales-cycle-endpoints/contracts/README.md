@@ -68,7 +68,7 @@ lines names those lines (FR-017), and cancelling an order with live applications
 
 | Method | Path | Right | Notes |
 |---|---|---|---|
-| GET | `/customer-payments` | READ | Filters: `customer`, `cash_session`, `facility`, `date_from`, `date_to`, `method`, `verified`. No implicit session scoping (FR-009a) |
+| GET | `/customer-payments` | READ | Filters: `customer`, `cash_session`, `facility`, `date_from`, `date_to`, `method`, `verified`, `salesperson` (#394: an employee id, the cash session's cashier, as the analytics `salesperson` of a payment; a payment without a session never matches). No implicit session scoping (FR-009a). Every `CustomerPaymentResponse` carries `salesperson` and `salesperson_name`, null without a cash session |
 | POST | `/customer-payments` | CREATE | Attaches the caller's open session when one exists |
 | GET | `/customer-payments/{id}` | READ | Includes derived unapplied amount |
 | GET | `/customer-payments/{id}/applications` | READ | **Includes cancelled** (FR-073) |

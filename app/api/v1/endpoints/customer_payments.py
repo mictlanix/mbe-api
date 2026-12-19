@@ -69,6 +69,13 @@ async def list_customer_payments(
     date_to: LocalDateTime | None = Query(None),
     method: int | None = Query(None),
     verified: bool | None = Query(None),
+    salesperson: int | None = Query(
+        None,
+        description=(
+            "An employee id: payments taken in that cashier's cash sessions, the analytics "
+            '`salesperson` of a payment. A payment without a cash session never matches.'
+        ),
+    ),
     skip: int = Query(0, ge=0),
     limit: int = Query(20, ge=1, le=100),
     current: CurrentUser = Depends(_READ),
@@ -100,6 +107,7 @@ async def list_customer_payments(
         date_to=date_to,
         method=method,
         verified=verified,
+        salesperson=salesperson,
         skip=skip,
         limit=limit,
     )

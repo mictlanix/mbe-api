@@ -48,6 +48,10 @@ class CustomerPaymentResponse(BaseModel):
     #: system (spec 035). 0 only on payments written before this API numbered them.
     serial: int
     cash_session: int | None
+    #: The cash session's cashier, as the analytics `salesperson` of a payment (#394). Null, with
+    #: its name, when the payment has no cash session.
+    salesperson: int | None = None
+    salesperson_name: str | None = None
     payment_type: PaymentType
     verifier: int | None
     # Derived: amount less its non-cancelled applications and their change (never stored)

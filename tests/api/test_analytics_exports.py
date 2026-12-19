@@ -420,3 +420,51 @@ async def test_a_bulk_purchases_export_needs_113(
     problem = assert_problem(refused, 403, 'auth.forbidden')
     assert problem['params']['required'] == [{'system_object': 113, 'right': int(AccessRight.READ)}]
     assert allowed.status_code == 200, allowed.text
+
+
+async def test_the_list_holds_only_the_callers_live_exports_newest_first(
+    http: AsyncClient,
+    db: AsyncSession,  # noqa: F811
+    month: None,
+) -> None:
+    """#394: what `GET /exports/{id}` would answer, for every export of the caller's, so a
+    background one survives a reload. Never another user's, though both are administrators."""
+    now = local_now()
+    stale = await _row(db, status=3)
+    await db.execute(
+        AnalyticsExport.__table__.update()
+        .where(AnalyticsExport.analytics_export_id == stale)
+        .values(creation_time=now - timedelta(hours=25))
+    )
+    await db.commit()
+    await _row(
+        db, status=2, file_name='old.csv', completion_time=now - timedelta(hours=25),
+        expiry_time=now - timedelta(hours=1),
+    )  # fmt: skip
+    detail = {'kind': 'payments', **MAY}
+    first = (await http.post(f'{BASE}/exports', json={'format': 'csv', 'detail': detail})).json()
+    second = await http.post(f'{BASE}/exports', json={'format': 'xlsx', 'query': q('net_sales')})
+    second = second.json()
+    app.dependency_overrides[get_current_user] = lambda: dataclasses.replace(ADMIN, user_id='other')
+    theirs = await http.get(f'{BASE}/exports')
+    app.dependency_overrides[get_current_user] = lambda: ADMIN
+
+    listed = await http.get(f'{BASE}/exports')
+    paged = await http.get(f'{BASE}/exports', params={'skip': 1, 'limit': 1})
+
+    assert listed.status_code == 200, listed.text
+    body = listed.json()
+    assert body['total'] == 2
+    assert [e['analytics_export_id'] for e in body['items']] == [
+        second['analytics_export_id'],
+        first['analytics_export_id'],
+    ]
+    assert body['items'][0] == second
+    assert (body['items'][1]['source'], body['items'][1]['detail_kind']) == ('detail', 'payments')
+    assert (body['items'][1]['format'], body['items'][1]['status']) == ('csv', 'ready')
+    assert body['items'][0]['detail_kind'] is None
+    assert [e['analytics_export_id'] for e in paged.json()['items']] == [
+        first['analytics_export_id']
+    ]
+    assert paged.json()['total'] == 2
+    assert theirs.json() == {'items': [], 'total': 0}
