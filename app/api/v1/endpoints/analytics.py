@@ -316,14 +316,15 @@ async def download_export(
     current: CurrentUser = Depends(_any_family),
     db: AsyncSession = Depends(get_db),
 ) -> Response:
-    """Download a ready export, until its expiry (FR-054)."""
+    """Download a ready export, until its expiry (FR-054), named for what it holds and its
+    period, as `pagos_2026-11-01_2026-11-30.csv` (#394)."""
     row = await exports.read_export(db, analytics_export_id, current)
     content = await exports.read_file(row)
     format_ = exports.response_of(row, local_now()).format
     return Response(
         content,
         media_type=exports.MEDIA_TYPES[format_],
-        headers={'Content-Disposition': f'attachment; filename="{row.file_name}"'},
+        headers={'Content-Disposition': f'attachment; filename="{exports.download_name(row)}"'},
     )
 
 

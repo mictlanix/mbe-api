@@ -7,6 +7,7 @@ compared with real JSON answers (SC-004).
 import csv
 import dataclasses
 import io
+import json
 from collections.abc import AsyncIterator, Iterator
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -26,12 +27,15 @@ from app.db.session import get_db
 from app.enums import AccessRight, PaymentType, SystemObject
 from app.main import app
 from app.models.analytics import AnalyticsExport
+from app.models.sales import CustomerPayment
 from app.models.user import AccessPrivilege
 from app.rendering import formatting
+from app.schemas.analytics import DetailKind
 from app.services.analytics import cache, exports
 from tests.analytics_export import export
 from tests.integration.analytics_seed import (
     L,
+    cash_session,
     credit_note,
     payment,
     refund,
@@ -199,6 +203,8 @@ async def test_without_the_cost_privilege_no_export_has_cost_or_margin(
     header = lines.content.decode('utf-8-sig').splitlines()[0]
     assert lines.status_code == 200, lines.text
     assert 'cost' not in header and 'margin' not in header
+    # #394's columns are not cost-derived, and their names do not reveal one.
+    assert {'unit_price', 'discount', 'vat', 'salesperson_name'} <= set(header.split(','))
     assert_problem(refused, 403, 'auth.forbidden')
 
 
@@ -280,7 +286,10 @@ async def test_a_small_export_is_stored_and_ready_at_once(
     assert (Path(settings.exports_dir) / f'{job["analytics_export_id"]}.pdf').exists()
     assert downloaded.status_code == 200
     assert downloaded.headers['content-type'] == 'application/pdf'
-    assert downloaded.headers['content-disposition'].endswith(f'"{job["analytics_export_id"]}.pdf"')
+    # Named for what it holds and its period (#394); stored under its id.
+    assert downloaded.headers['content-disposition'] == (
+        'attachment; filename="consulta_2026-05-01_2026-05-31.pdf"'
+    )
     assert downloaded.content.startswith(b'%PDF')
     assert_problem(other, 404, 'resource.not_found')
 
@@ -420,6 +429,136 @@ async def test_a_bulk_purchases_export_needs_113(
     problem = assert_problem(refused, 403, 'auth.forbidden')
     assert problem['params']['required'] == [{'system_object': 113, 'right': int(AccessRight.READ)}]
     assert allowed.status_code == 200, allowed.text
+
+
+def _csv(response: Any) -> list[dict[str, str]]:
+    assert response.status_code == 200, response.text
+    return list(csv.DictReader(io.StringIO(response.content.decode('utf-8-sig'))))
+
+
+async def test_a_payments_export_has_its_own_columns_and_no_product(
+    http: AsyncClient,
+    db: AsyncSession,  # noqa: F811
+    month: None,
+) -> None:
+    """#394: reference, cash session, verified and currency; names beside the ids; no product."""
+    session = await cash_session(db, datetime(2026, 5, 6, 8, 0))
+    paid = await payment(db, datetime(2026, 5, 6, 9, 0), '50', method=3, session=session)
+    row = await db.get(CustomerPayment, paid)
+    row.reference, row.verifier = 'REF-77', 1
+    await db.commit()
+    detail = {'kind': 'payments', **MAY}
+
+    shown = (await http.post(f'{BASE}/detail', json=detail)).json()
+    exported = await _export(http, 'csv', detail=detail)
+    lines = _csv(exported)
+
+    item = next(i for i in shown['items'] if i['id'] == paid)
+    assert item['salesperson_name'] == 'Ana Ruiz'  # the item's own, as #395's commission lines
+    assert item['figures']['values'] == {
+        'reference': 'REF-77', 'cash_session': str(session), 'verified': 'true',
+        'currency': 'MXN',
+    }  # fmt: skip
+    header = list(lines[0])
+    assert not {'product_code', 'product_name', 'quantity'} & set(header)
+    for key in ('facility', 'salesperson', 'payment_method'):
+        assert header[header.index(key) + 1] == f'{key}_name'
+    line = next(x for x in lines if x['document_id'] == str(paid))
+    assert {k: line[k] for k in ('reference', 'cash_session', 'verified', 'currency')} == {
+        'reference': 'REF-77', 'cash_session': str(session), 'verified': 'true',
+        'currency': 'MXN',
+    }  # fmt: skip
+    assert (line['facility_name'], line['salesperson_name']) == ('Matriz', 'Ana Ruiz')
+    assert line['payment_method_name'] == 'Transferencia Electrónica'
+    outside = next(x for x in lines if x['document_id'] not in (str(paid), 'TOTAL'))
+    assert (outside['salesperson'], outside['salesperson_name']) == ('', '')
+    assert (outside['cash_session'], outside['verified']) == ('', 'false')
+    assert lines[-1]['document_id'] == 'TOTAL'
+    assert lines[-1]['amount'] == shown['sums']['amount']
+    assert exported.headers['content-disposition'] == (
+        'attachment; filename="pagos_2026-05-01_2026-05-31.csv"'
+    )
+
+
+@pytest.mark.parametrize(
+    ('vat', 'unit_price', 'discount', 'amount'),
+    [('excluded', '100.0000', '20.00', '180.00'), ('included', '116.0000', '23.20', '208.80')],
+)
+async def test_a_lines_export_has_price_discount_vat_and_the_order_date(
+    http: AsyncClient,
+    db: AsyncSession,  # noqa: F811
+    vat: str,
+    unit_price: str,
+    discount: str,
+    amount: str,
+) -> None:
+    """#394: a line's unit price (before discount) and discount follow the VAT treatment, as
+    `amount` and `sums.discount` do; its VAT is the line's own. The XLSX names each id too."""
+    await seed_catalog(db)
+    order, (line_id,) = await sale(db, datetime(2026, 5, 2, 10, 0), [L('2', '116', discount='0.1')])
+    detail = {'kind': 'lines', 'start': '2026-05-02', 'end': '2026-05-02', 'vat': vat}
+
+    shown = (await http.post(f'{BASE}/detail', json=detail)).json()
+    lines = _csv(await _export(http, 'csv', detail=detail))
+    book = openpyxl.load_workbook(io.BytesIO((await _export(http, 'xlsx', detail=detail)).content))
+
+    (item,) = shown['items']
+    assert item['amount'] == amount
+    assert item['figures']['values'] == {
+        'unit_price': unit_price, 'discount': discount, 'vat': '28.80',
+        'order_date': '2026-05-02T10:00:00',
+    }  # fmt: skip
+    assert shown['sums']['discount'] == discount
+    line, total = lines
+    assert (line['document_id'], line['unit_price'], line['discount']) == (
+        str(order),
+        unit_price,
+        discount,
+    )
+    assert (line['vat'], line['order_date']) == ('28.80', '2026-05-02 10:00')
+    assert (total['document_id'], total['discount']) == ('TOTAL', discount)
+    labels = [c.value for c in next(book['Datos'].iter_rows(max_row=1))]
+    assert labels[labels.index('Sucursal') + 1] == 'Nombre de la sucursal'
+    assert labels[labels.index('Vendedor') + 1] == 'Nombre del vendedor'
+    assert 'Precio unitario' in labels and 'Fecha del pedido' in labels
+    names = [c.value for c in list(book['Datos'].iter_rows(min_row=2, max_row=2))[0]]
+    assert names[labels.index('Nombre de la sucursal')] == 'Matriz'
+    assert names[labels.index('Nombre del vendedor')] == 'Ana Ruiz'
+
+
+@pytest.mark.parametrize(
+    ('source', 'request_', 'fmt', 'name'),
+    [
+        (0, {'start': '2026-11-01', 'end': '2026-11-30'}, 0, 'consulta_2026-11-01_2026-11-30.xlsx'),
+        (1, {'start': '2026-11-01', 'end': '2026-11-30'}, 1, 'tablero_2026-11-01_2026-11-30.pdf'),
+        (2, {'kind': 'lines', 'start': '2026-11-01', 'end': '2026-11-02'}, 2,
+         'partidas_2026-11-01_2026-11-02.csv'),
+        (2, {'kind': 'orders', 'start': '2026-11-01', 'end': '2026-11-30'}, 2,
+         'ventas_2026-11-01_2026-11-30.csv'),
+        (2, {'kind': 'purchases', 'start': '2026-11-01', 'end': '2026-11-30'}, 0,
+         'compras_2026-11-01_2026-11-30.xlsx'),
+        (3, {'product': 1, 'warehouse': 1, 'start': '2026-01-01', 'end': '2026-11-30'}, 2,
+         'kardex_2026-01-01_2026-11-30.csv'),
+        (4, {'customer': 1, 'start': '2026-11-01', 'end': '2026-11-30'}, 1,
+         'cliente_2026-11-01_2026-11-30.pdf'),
+    ],
+)  # fmt: skip
+def test_a_download_is_named_for_what_it_holds(
+    source: int, request_: dict, fmt: int, name: str
+) -> None:
+    """#394: the UI's Spanish word for the source or detail kind, then the period; ASCII only."""
+    row = AnalyticsExport(
+        source=source, format=fmt, definition=json.dumps({'request': request_}), file_name='9.x'
+    )
+
+    assert exports.download_name(row) == name
+    assert name.isascii()
+
+
+def test_every_detail_kind_has_an_ascii_file_name() -> None:
+    assert set(exports.DETAIL_SLUGS) == set(DetailKind)
+    assert all(slug.isascii() and slug.replace('_', '').isalpha() for slug in
+               exports.DETAIL_SLUGS.values())  # fmt: skip
 
 
 async def test_the_list_holds_only_the_callers_live_exports_newest_first(

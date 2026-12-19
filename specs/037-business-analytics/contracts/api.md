@@ -73,7 +73,7 @@ AnalyticsQueryRequest:
   end: date                # inclusive; end - start < 5 years
   facility: int | None
   filters: [AnalyticsFilter, ...]
-  comparison: Comparison | None    # previous_period | same_period_last_year
+  comparison: Comparison | None    # previous_period | same_period_last_year; "none" (#394) is the same as omitting it, echoed as null
   vat: VatTreatment        # excluded (default) | included
   sort: str | None         # a requested measure or dimension key; "-" prefix = descending
   top: int | None          # 1-100; the rest folds into others
@@ -207,7 +207,7 @@ AnalyticsDetailItem:
   customer: int | None
   customer_name: str | None
   salesperson: int | None
-  salesperson_name: str | None  # commission_lines: the agent's name (#395); null elsewhere
+  salesperson_name: str | None  # #394: the salesperson's name on every kind with one; #395 fills commission_lines'
   product: int | None
   product_code: str | None
   product_name: str | None
@@ -217,7 +217,7 @@ AnalyticsDetailItem:
   margin: Decimal | None   # cost privilege only
   payment_method: int | None
   warehouse: int | None    # spec 038
-  figures: AnalyticsDetailFigures | None  # spec 038: the kind's own columns
+  figures: AnalyticsDetailFigures | None  # spec 038: the kind's own columns; #394: payments and lines too
 ```
 
 **Flags** select the documents of an alert whose condition isn't a dimension, so `total` equals the alert's `count`:
@@ -243,6 +243,10 @@ AnalyticsDetailItem:
 | store credit issued | `payments`, `flag=store_credit` | `sums.amount` |
 
 Derived measures reconcile as their parts: net sales = `lines` − `refunds` − `credit_notes` on `sums.amount`; units = `lines` − `refunds` on `sums.quantity`; cost of sales = `lines` − `refunds` on `sums.cost`; gross margin = `lines` − `refunds` on `sums.margin`. Costed net sales and the ratios have no drill of their own. Every `amount` is positive; the subtraction is the measure's, never the item's.
+
+**Payments' and lines' own columns** (#394), in `figures.values` as spec 038's kinds carry theirs:
+- `payments`: `reference`, `cash_session` (null without one), `verified` (`"true"` once verified, else `"false"`) and `currency` (`MXN`, `USD`, `EUR`).
+- `lines`: `unit_price` (the line's stored price before discount, four decimals), `discount` (the line's discount amount, the one `sums.discount` adds up), both with the request's VAT treatment as `amount`; `vat` (the line's VAT, with its document's rounding residual as in the fact) and `order_date` (the order's own date). The confirmation date is already the item's `date`.
 
 **Cost and margin keys**: for callers without the cost privilege, `cost` and `margin` are left out of every item and of `sums` (absent, not null). For holders, an uncosted line has `cost: null`.
 
@@ -281,6 +285,10 @@ Amended 2026-11-29 (#364): every export answers `202` with `AnalyticsExportRespo
 - ~~At most 10,000 rows: `200` with the file (`Content-Disposition: attachment`).~~ At most 10,000 rows (and every PDF): written within the request and stored like a background export, so the job comes back `ready` with its `download_url`, `row_count` and `expiry_time`.
 - More than 10,000 rows (XLSX, CSV): `202` with `AnalyticsExportResponse`. Poll `GET /analytics/exports/{id}`; when `ready`, download `GET /analytics/exports/{id}/file` until `expiry_time` (24 h).
 - Either way the file downloads from `GET /analytics/exports/{id}/file`, for its owner only, until `expiry_time`.
+
+**Detail exports** (#394): each id column is followed by its name: `facility_name` (the facility's), `salesperson_name` (the item's own field, the employee's first and last name), `payment_method_name` (as the ticket prints it, e.g. `Efectivo`) and, on the kinds with a warehouse, `warehouse_name`; empty where the id is. XLSX labels them "Nombre de …". A `payments` export has no `product_code`, `product_name` or `quantity` columns: a payment has no product. Payments and lines add their `figures.values` columns after spec 037's, as spec 038's kinds do, and the TOTAL line sums each one `sums` names (`discount` on lines).
+
+**File name** (#394): `GET /analytics/exports/{id}/file` answers `Content-Disposition: attachment; filename="<what>_<start>_<end>.<format>"`, such as `pagos_2026-11-01_2026-11-30.csv`. `<what>` is the detail's kind for a detail (`ventas` orders, `partidas` lines, `devoluciones` refunds, `notas_de_credito` credit notes, `pagos` payments, `existencias` stock, `movimientos` movements, `cartera` receivables, `facturas` invoices, `partidas_sin_facturar` uninvoiced lines, `compras` purchases, `comisiones` commission lines), else the source (`consulta`, `tablero`, `kardex`, `cliente`). The dates are the request's, ISO. ASCII only. The file is still stored under its id.
 
 **The caller's exports** (#394): `GET /analytics/exports?skip=0&limit=20` answers `ListResponse[AnalyticsExportResponse]`, newest `creation_time` first, so a background export is found again after a reload. It is gated as `GET /analytics/exports/{id}`: only the caller's own exports, never another user's, administrators included. It leaves out expired exports (`expiry_time` passed: the single read answers 410, the purge job deletes them) and exports that never finished (`expiry_time` null) begun 24 hours ago or more, which nothing else expires. `limit` is 1–100, default 20.
 

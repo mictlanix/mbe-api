@@ -607,3 +607,24 @@ async def test_no_route_gives_cost_or_margin_without_the_cost_privilege(
     assert pdf.status_code == 200, pdf.text
 
     assert found == set()
+
+
+async def test_comparison_none_is_the_same_as_omitting_it(
+    http: AsyncClient,
+    db: AsyncSession,  # noqa: F811
+) -> None:
+    """#394: the UI sends "none" for no comparison; it was a 422 enum error."""
+    _as(ADMIN)
+    await sale(db, AT, [L('1', '116')])
+
+    omitted = await http.post(f'{BASE}/query', json=query('net_sales'))
+    none = await http.post(f'{BASE}/query', json={**query('net_sales'), 'comparison': 'none'})
+    schema = app.openapi()['components']['schemas']['AnalyticsQueryRequest']
+
+    assert none.status_code == 200, none.text
+    assert none.json()['definition']['comparison'] is None
+    assert none.json()['totals']['values'] == {'net_sales': '100.00'}
+    assert {k: v for k, v in none.json().items() if k != 'as_of'} == {
+        k: v for k, v in omitted.json().items() if k != 'as_of'
+    }
+    assert {'const': 'none', 'type': 'string'} in schema['properties']['comparison']['anyOf']

@@ -21,13 +21,13 @@ from app.core.clock import local_now
 from app.core.deps import CurrentUser, forbidden, has_any_privilege
 from app.core.error_codes import ErrorCode
 from app.core.errors import DomainError
-from app.enums import AccessRight, CommissionMovement, SystemObject
+from app.enums import AccessRight, CommissionMovement, CurrencyCode, SystemObject
 from app.models.core import Employee
 from app.models.customer import Customer
 from app.models.fiscal import FiscalDocument
 from app.models.product import Product
 from app.models.purchases import PurchaseOrder, PurchaseOrderDetail
-from app.models.sales import CustomerPayment, CustomerRefund, SalesOrder
+from app.models.sales import CustomerPayment, CustomerRefund, SalesOrder, SalesOrderDetail
 from app.models.supplier import Supplier
 from app.schemas.analytics import (
     AnalyticsDetailFigures,
@@ -229,7 +229,7 @@ def _base(request: AnalyticsDetailRequest, facility: int | None) -> Select:
             c.salesperson.label('salesperson'), none.label('product'), none.label('quantity'),
             (c.collected_c + c.paid_out_c + c.store_c).label('amount_c'),
             literal(0).label('discount_c'), none.label('cost_c'), none.label('margin_c'),
-            c.payment_method.label('payment_method'),
+            c.payment_method.label('payment_method'), none.label('vat_c'),
         ]  # fmt: skip
         query = select(*columns)
     elif kind is DetailKind.LINES:
@@ -241,7 +241,7 @@ def _base(request: AnalyticsDetailRequest, facility: int | None) -> Select:
             _discount(c, request.vat).label('discount_c'),
             case((c.costed == 1, c.cost_c), else_=None).label('cost_c'),
             case((c.costed == 1, c.sub_c - c.cost_c), else_=None).label('margin_c'),
-            none.label('payment_method'),
+            none.label('payment_method'), c.tax_c.label('vat_c'),
         ]  # fmt: skip
         query = select(*columns)
     else:
@@ -264,7 +264,7 @@ def _base(request: AnalyticsDetailRequest, facility: int | None) -> Select:
                 if has_cost
                 else none
             ).label('margin_c'),
-            none.label('payment_method'),
+            none.label('payment_method'), none.label('vat_c'),
         ]  # fmt: skip
         query = select(*columns)
     query = joins.apply(query.select_from(rows)).where(true(), *conditions)
@@ -283,7 +283,25 @@ def _discount(c, vat: VatTreatment) -> ColumnElement:  # noqa: ANN001
 async def execute(
     db: AsyncSession, request: AnalyticsDetailRequest, facility: int | None, *, everything: bool
 ) -> AnalyticsDetailResponse:
-    """A page of items (or every item, for an export) with the sums over all of them."""
+    """A page of items (or every item, for an export) with the sums over all of them, each
+    salesperson named (#394): one employee query for the page or the file."""
+    response = await _execute(db, request, facility, everything=everything)
+    unnamed = [
+        i for i in response.items if i.salesperson is not None and i.salesperson_name is None
+    ]
+    if not unnamed:  # commission lines come named already (#395)
+        return response
+    employees = await fk_expansion.batch_fetch(
+        db, Employee, Employee.employee_id, (i.salesperson for i in unnamed)
+    )
+    for item in unnamed:
+        item.salesperson_name = fk_expansion.employee_name(employees.get(item.salesperson))
+    return response
+
+
+async def _execute(
+    db: AsyncSession, request: AnalyticsDetailRequest, facility: int | None, *, everything: bool
+) -> AnalyticsDetailResponse:
     as_of = local_now()
     if request.kind is DetailKind.RECEIVABLES:
         return await _receivables(db, request, facility, as_of, everything=everything)
@@ -337,6 +355,7 @@ async def execute(
             base.c.id.desc() if descending else base.c.id,
         )
     )
+    page = _with_own_columns(page, request.kind, base)
     if not everything:
         page = page.offset(request.skip).limit(request.limit)
     found = (await db.execute(page)).all()
@@ -360,10 +379,60 @@ async def execute(
             cost=None if row.cost_c is None else engine.money(row.cost_c),
             margin=None if row.margin_c is None else engine.money(row.margin_c),
             payment_method=row.payment_method,
+            figures=_own_figures(row, request),
         )
         for row in found
     ]
     return AnalyticsDetailResponse(as_of=as_of, items=items, total=total, sums=sums)
+
+
+def _with_own_columns(page: Select, kind: DetailKind, base: Any) -> Select:
+    """A payment's and a line's own columns (#394), read from the page's rows only."""
+    if kind is DetailKind.PAYMENTS:
+        payment = CustomerPayment
+        return page.add_columns(
+            payment.reference, payment.cash_session, payment.verifier, payment.currency
+        ).outerjoin(payment, payment.customer_payment_id == base.c.id)
+    if kind is DetailKind.LINES:
+        line = SalesOrderDetail
+        return (
+            page.add_columns(
+                line.price, line.tax_rate, line.tax_included, SalesOrder.date.label('order_date')
+            )
+            .outerjoin(line, line.sales_order_detail_id == base.c.id)
+            .outerjoin(SalesOrder, SalesOrder.sales_order_id == base.c.document_id)
+        )
+    return page
+
+
+def _own_figures(row: Any, request: AnalyticsDetailRequest) -> AnalyticsDetailFigures | None:
+    """`figures` of a payment (reference, cash session, verified, currency) and of a line (unit
+    price before discount, discount and VAT with the request's VAT treatment, as `amount` and
+    `sums.discount`, and the order's own date) (#394). Null for the other spec 037 kinds."""
+    if request.kind is DetailKind.PAYMENTS:
+        return AnalyticsDetailFigures(
+            values={
+                'reference': row.reference,
+                'cash_session': None if row.cash_session is None else str(row.cash_session),
+                'verified': 'true' if row.verifier is not None else 'false',
+                'currency': CurrencyCode(row.currency).name,
+            }
+        )
+    if request.kind is DetailKind.LINES:
+        price, rate = Decimal(str(row.price)), Decimal(str(row.tax_rate))
+        if request.vat is VatTreatment.INCLUDED and not row.tax_included:
+            price *= 1 + rate
+        elif request.vat is VatTreatment.EXCLUDED and row.tax_included:
+            price /= 1 + rate
+        return AnalyticsDetailFigures(
+            values={
+                'unit_price': _text(price, PRICE),
+                'discount': str(engine.money(row.discount_c)),
+                'vat': str(engine.money(row.vat_c)),
+                'order_date': _iso(row.order_date),
+            }
+        )
+    return None
 
 
 async def _folios(db: AsyncSession, kind: DetailKind, ids: Sequence[int]) -> dict[int, str]:
