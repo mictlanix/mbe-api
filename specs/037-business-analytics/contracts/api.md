@@ -18,6 +18,7 @@ The pseudo-schemas below are checked against `/openapi.json` by `tests/unit/test
 | GET | `/analytics/dashboard` | sales or payments family | Every tile the caller may see (FR-031–FR-033) |
 | POST | `/analytics/detail` | family + read on the document kind (orders and lines 7, payments 8, refunds 22, credit notes 23) | The documents behind an aggregate (FR-040–FR-042) |
 | POST | `/analytics/exports` | as the source's route | Export a query, dashboard or detail. 202 with the job, ready at once when small (FR-050–FR-055; amended by #364) |
+| GET | `/analytics/exports` | owner | The caller's own live exports, newest first, paged by `skip`/`limit` (#394) |
 | GET | `/analytics/exports/{analytics_export_id}` | owner | Job status |
 | GET | `/analytics/exports/{analytics_export_id}/file` | owner | Download a ready export |
 
@@ -261,6 +262,7 @@ AnalyticsExportRequest:
 AnalyticsExportResponse:
   analytics_export_id: int
   source: ExportSource     # query | dashboard | detail; spec 038: kardex, customer
+  detail_kind: DetailKind | None  # #394: the detail's kind when source is detail
   format: ExportFormat
   status: ExportStatus     # pending | running | ready | failed
   row_count: int | None
@@ -279,6 +281,8 @@ Amended 2026-11-29 (#364): every export answers `202` with `AnalyticsExportRespo
 - ~~At most 10,000 rows: `200` with the file (`Content-Disposition: attachment`).~~ At most 10,000 rows (and every PDF): written within the request and stored like a background export, so the job comes back `ready` with its `download_url`, `row_count` and `expiry_time`.
 - More than 10,000 rows (XLSX, CSV): `202` with `AnalyticsExportResponse`. Poll `GET /analytics/exports/{id}`; when `ready`, download `GET /analytics/exports/{id}/file` until `expiry_time` (24 h).
 - Either way the file downloads from `GET /analytics/exports/{id}/file`, for its owner only, until `expiry_time`.
+
+**The caller's exports** (#394): `GET /analytics/exports?skip=0&limit=20` answers `ListResponse[AnalyticsExportResponse]`, newest `creation_time` first, so a background export is found again after a reload. It is gated as `GET /analytics/exports/{id}`: only the caller's own exports, never another user's, administrators included. It leaves out expired exports (`expiry_time` passed: the single read answers 410, the purge job deletes them) and exports that never finished (`expiry_time` null) begun 24 hours ago or more, which nothing else expires. `limit` is 1–100, default 20.
 
 **PDF** caps at 2,000 table rows. A larger one is refused with `analytics.pdf_too_large`.
 

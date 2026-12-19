@@ -830,6 +830,8 @@ class AnalyticsExportRequest(BaseModel):
 class AnalyticsExportResponse(BaseModel):
     analytics_export_id: int
     source: ExportSource
+    #: The detail's kind when `source` is `detail`, otherwise null (#394).
+    detail_kind: DetailKind | None = None
     format: ExportFormat
     status: ExportStatus
     row_count: int | None

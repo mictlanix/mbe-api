@@ -25,6 +25,7 @@ from app.core.error_codes import ErrorCode
 from app.core.errors import DomainError
 from app.db.session import get_db
 from app.enums import AccessRight
+from app.schemas import ListResponse
 from app.schemas.analytics import (
     KARDEX_MAX_LIMIT,
     AnalyticsCatalogResponse,
@@ -277,6 +278,19 @@ async def create_export(
         content = await anyio.to_thread.run_sync(exports.file_bytes, answer, checked.format)
     row = await exports.store(db, checked, rows, content)
     return exports.response_of(row, local_now())
+
+
+@router.get('/exports', response_model=ListResponse[AnalyticsExportResponse])
+async def list_exports(
+    skip: int = Query(0, ge=0),
+    limit: int = Query(20, ge=1, le=100),
+    current: CurrentUser = Depends(_any_family),
+    db: AsyncSession = Depends(get_db),
+) -> ListResponse[AnalyticsExportResponse]:
+    """The caller's own exports, newest first (#394), so a background one survives a reload. Gated
+    as `GET /exports/{id}`: never another user's, administrators included. Expired exports, and
+    unfinished ones older than 24 hours, are left out."""
+    return await exports.list_exports(db, current, skip, limit)
 
 
 @router.get('/exports/{analytics_export_id}', response_model=AnalyticsExportResponse)

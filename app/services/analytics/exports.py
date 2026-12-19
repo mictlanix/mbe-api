@@ -25,7 +25,7 @@ from typing import Any
 
 import anyio
 import xlsxwriter
-from sqlalchemy import delete, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app import rendering
@@ -36,6 +36,7 @@ from app.core.error_codes import ErrorCode
 from app.core.errors import DomainError, not_found
 from app.models.analytics import AnalyticsExport, AnalyticsView
 from app.models.core import Employee
+from app.schemas import ListResponse
 from app.schemas.analytics import (
     AnalyticsCustomerRequest,
     AnalyticsCustomerResponse,
@@ -878,13 +879,48 @@ async def read_export(db: AsyncSession, export_id: int, current: CurrentUser) ->
     return row
 
 
+async def list_exports(
+    db: AsyncSession, current: CurrentUser, skip: int, limit: int
+) -> ListResponse[AnalyticsExportResponse]:
+    """The caller's own exports, newest first (#394), as `read_export` reads one: never another
+    user's, whoever asks. Leaves out the expired, which `read_export` answers 410 and the purge
+    deletes, and those never finished 24 hours after they began, which nothing expires."""
+    now = local_now()
+    where = and_(
+        AnalyticsExport.user == current.user_id,
+        or_(
+            AnalyticsExport.expiry_time > now,
+            and_(
+                AnalyticsExport.expiry_time.is_(None),
+                AnalyticsExport.creation_time > now - EXPIRY,
+            ),
+        ),
+    )
+    total = (await db.execute(select(func.count()).where(where))).scalar_one()
+    query = (
+        select(AnalyticsExport)
+        .where(where)
+        .order_by(AnalyticsExport.creation_time.desc(), AnalyticsExport.analytics_export_id.desc())
+        .offset(skip)
+        .limit(limit)
+    )
+    rows = (await db.execute(query)).scalars().all()
+    return ListResponse(items=[response_of(row, now) for row in rows], total=total)
+
+
 def response_of(row: AnalyticsExport, now: datetime) -> AnalyticsExportResponse:
     sources = {code: name for name, code in SOURCE_CODES.items()}
     formats = {code: name for name, code in FORMAT_CODES.items()}
     status = status_of(row, now)
+    source = sources[row.source]
     return AnalyticsExportResponse(
         analytics_export_id=row.analytics_export_id,
-        source=sources[row.source],
+        source=source,
+        detail_kind=(
+            json.loads(row.definition).get('request', {}).get('kind')
+            if source is ExportSource.DETAIL
+            else None
+        ),
         format=formats[row.format],
         status=status,
         row_count=row.row_count,
