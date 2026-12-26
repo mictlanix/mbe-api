@@ -339,8 +339,8 @@ def comparison_period(start: date, end: date, comparison: Comparison) -> tuple[d
     `previous_period`: a period starting on a 1st is shifted back by the months it spans, so
     whole months compare with as many whole months just before (Mar → Feb 1–28, a quarter → the
     quarter before), and month or year to date with the same days of those months, its end clamped
-    to the month's end (Mar 1–30 → Feb 1–28; Jan 1–Dec 24 → a year earlier). Any other period
-    compares with the same number of days just before it.
+    to the month's end (Mar 1–30 → Feb 1–28; Jan 1–Dec 24 → a year earlier). Any other period,
+    a single day included (Dec 1 → Nov 30), compares with the same number of days just before it.
 
     `same_period_last_year`: the same dates a year earlier (Feb 29 → 28); whole months end on the
     last day of the month a year earlier (Feb 2029 → Feb 1–29 2028)."""
@@ -348,7 +348,7 @@ def comparison_period(start: date, end: date, comparison: Comparison) -> tuple[d
     if comparison is Comparison.SAME_PERIOD_LAST_YEAR:
         last = _months_earlier(end, 12) if whole else _year_earlier(end)
         return _year_earlier(start), last
-    if start.day == 1:
+    if start.day == 1 and start != end:
         months = (end.year - start.year) * 12 + end.month - start.month + 1
         last = start - timedelta(days=1) if whole else _months_earlier(end, months)
         return _months_earlier(start, months), last

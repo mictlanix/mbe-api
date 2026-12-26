@@ -130,12 +130,14 @@ def test_previous_period_has_the_same_length_and_ends_the_day_before() -> None:
         (date(2026, 12, 1), date(2026, 12, 24), date(2026, 11, 1), date(2026, 11, 24)),
         (date(2026, 3, 1), date(2026, 3, 30), date(2026, 2, 1), date(2026, 2, 28)),
         (date(2026, 1, 1), date(2026, 12, 24), date(2025, 1, 1), date(2025, 12, 24)),
+        (date(2026, 12, 1), date(2026, 12, 1), date(2026, 11, 30), date(2026, 11, 30)),
     ],
 )
 def test_previous_period_from_a_first_shifts_by_whole_months(
     start: date, end: date, before_start: date, before_end: date
 ) -> None:
-    """#401: whole months against the months just before; to date against their same days."""
+    """#401: whole months against the months just before; to date against their same days; a
+    single day, on the 1st too, against the day before."""
     assert engine.comparison_period(start, end, Comparison.PREVIOUS_PERIOD) == (
         before_start,
         before_end,

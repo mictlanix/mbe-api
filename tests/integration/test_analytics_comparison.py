@@ -10,8 +10,8 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services.analytics import cache
-from tests.integration.analytics_seed import L, sale, seed_catalog
+from app.services.analytics import cache, dashboard
+from tests.integration.analytics_seed import L, payment, sale, seed_catalog
 
 pytestmark = pytest.mark.usefixtures('seeded')
 
@@ -141,6 +141,26 @@ async def test_the_dashboard_compares_a_month_with_the_month_before(
     assert (body['comparison_start'], body['comparison_end']) == ('2026-10-01', '2026-10-31')
     net = next(k for k in body['kpis'] if k['key'] == 'net_sales')
     assert net['comparison'] == '100.00'
+
+
+async def test_collected_today_on_the_1st_compares_with_yesterday(
+    client: AsyncClient, db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A single day is against the day before, the 1st of a month too, not the 1st before."""
+    await _sales(db)
+    await payment(db, datetime(2026, 11, 1, 10), '40')
+    await payment(db, datetime(2026, 11, 30, 10), '75')
+    await payment(db, datetime(2026, 12, 1, 9), '20')
+    monkeypatch.setattr(dashboard, 'local_now', lambda: datetime(2026, 12, 1, 12))
+
+    response = await client.get(
+        f'{URL}/dashboard', params={'start': '2026-12-01', 'end': '2026-12-01'}
+    )
+
+    body = response.json()
+    assert (body['comparison_start'], body['comparison_end']) == ('2026-11-30', '2026-11-30')
+    today = next(k for k in body['kpis'] if k['key'] == 'collected_today')
+    assert (today['value'], today['comparison']) == ('20.00', '75.00')
 
 
 # ── #402: every bucket ────────────────────────────────────────────────────────
