@@ -10,8 +10,10 @@ from datetime import date, timedelta
 import pytest
 from pydantic import ValidationError
 
-from app.schemas.analytics import AnalyticsPeriod, RelativePeriod
-from app.services.analytics import periods
+from app.core.error_codes import ErrorCode
+from app.core.errors import DomainError
+from app.schemas.analytics import AnalyticsPeriod, RelativePeriod, ViewKind
+from app.services.analytics import periods, views
 
 R = RelativePeriod
 
@@ -103,18 +105,20 @@ def test_a_fixed_period_of_one_day_is_allowed() -> None:
     assert periods.resolve(AnalyticsPeriod(key=R.FIXED, start=day, end=day), day) == (day, day)
 
 
-@pytest.mark.parametrize(
-    'dates',
-    [
-        {'start': date(2026, 3, 1), 'end': date(2026, 2, 28)},
-        {'start': date(2026, 3, 1)},
-        {'end': date(2026, 3, 1)},
-        {},
-    ],
-)
-def test_a_fixed_period_needs_a_start_not_after_its_end(dates: dict) -> None:
+@pytest.mark.parametrize('dates', [{'start': date(2026, 3, 1)}, {'end': date(2026, 3, 1)}, {}])
+def test_a_fixed_period_needs_both_dates(dates: dict) -> None:
     with pytest.raises(ValidationError):
         AnalyticsPeriod(key=R.FIXED, **dates)
+
+
+def test_a_reversed_fixed_period_is_a_coded_problem() -> None:
+    """Refused as the routes refuse a reversed period, not as a validation error (#400)."""
+    period = AnalyticsPeriod(key=R.FIXED, start=date(2026, 3, 1), end=date(2026, 2, 28))
+
+    with pytest.raises(DomainError) as raised:
+        views.request_of(ViewKind.QUERY, {'measures': ['net_sales']}, period, date(2026, 3, 2))
+
+    assert raised.value.code is ErrorCode.ANALYTICS_PERIOD_INVALID
 
 
 def test_the_week_starts_on_monday() -> None:
