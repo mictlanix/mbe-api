@@ -940,8 +940,9 @@ async def _invoices(
     everything: bool,
 ) -> AnalyticsDetailResponse:
     """The fiscal documents the invoice fact sums, one item each: stamped only unless the request
-    filters by status, as the query counts them (R12). `sums` are `invoiced`, `output_vat` and
-    `payment_receipts`; with `document_type` invoice, `total` is `invoices`."""
+    filters by status, as the query counts them (R12). `sums` are `invoiced`, `credited`,
+    `output_vat` and `payment_receipts`; `total` is `fiscal_documents`, and with `document_type`
+    invoice, `invoices`."""
     rows, joins, conditions = _filtered(Fact.INVOICE_LINE, request, facility)
     c = rows.c
     if DimensionKey.DOCUMENT_STATUS not in {item.dimension for item in request.filters}:
@@ -981,11 +982,15 @@ async def _invoices(
                     0,
                 ),
                 func.coalesce(func.sum(b.receipt_c), 0),
+                func.coalesce(
+                    func.sum(case((b.document_type == facts.CREDIT_NOTE, b.amount_c), else_=0)), 0
+                ),
             )
         )
     ).one()
     sums = {
         'invoiced': engine.money(aggregate[0]),
+        'credited': engine.money(aggregate[3]),
         'output_vat': engine.money(aggregate[1]),
         'payment_receipts': engine.money(aggregate[2]),
     }
@@ -1245,7 +1250,8 @@ async def _purchases(
         page = page.offset(request.skip).limit(request.limit)
     items = [
         AnalyticsDetailItem(
-            kind=DetailKind.PURCHASES, id=row.id, document_id=row.document_id, folio=None,
+            kind=DetailKind.PURCHASES, id=row.id, document_id=row.document_id,
+            folio=str(row.document_id),  # a purchase order is numbered by its id (#399)
             date=row.at, facility=row.facility, customer=None, customer_name=None,
             salesperson=None, product=row.product, product_code=row.product_code,
             product_name=row.product_name, quantity=engine.quantity(row.quantity),

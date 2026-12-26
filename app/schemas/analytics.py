@@ -93,6 +93,8 @@ class MeasureKey(StrEnum):
     UNINVOICED_SALES = 'uninvoiced_sales'
     INVOICE_COVERAGE = 'invoice_coverage'
     INVOICING_LAG = 'invoicing_lag'
+    FISCAL_DOCUMENTS = 'fiscal_documents'
+    CREDITED = 'credited'
     # Purchases
     PURCHASES = 'purchases'
     PURCHASE_QUANTITY = 'purchase_quantity'

@@ -790,13 +790,45 @@ def _sum(column: ColumnElement) -> ColumnElement:
     return func.coalesce(func.sum(column), 0)
 
 
+def _bought(slice_: Slice) -> Subquery:
+    """Each product bought in the slice's period and scope, once per supplier (#399)."""
+    lines = purchase_lines(slice_.start, slice_.end, slice_.facility)
+    return select(lines.c.product, lines.c.supplier).distinct().subquery('bought')
+
+
+def _sold_by(product: ColumnElement, bought: Subquery, values: Sequence[Any]) -> ColumnElement:
+    """A sale line's product was bought from one of `values` (a `None` value: from no supplier),
+    without joining, so a line bought from two of them still counts once (#399)."""
+    known = [value for value in values if value is not None]
+    condition = (
+        product.in_(select(bought.c.product).where(bought.c.supplier.in_(known)))
+        if known
+        else false()
+    )
+    if None in values:
+        condition = or_(condition, product.not_in(select(bought.c.product)))
+    return condition
+
+
 def query(fact: Fact, slice_: Slice) -> Select:
-    """One grouped `SELECT` of `fact` for `slice_`: `k0…`/`l0…` keys and labels, then the sums."""
+    """One grouped `SELECT` of `fact` for `slice_`: `k0…`/`l0…` keys and labels, then the sums.
+
+    Sale lines by supplier (#399, `catalog.SUPPLIED_SALE_MEASURES`) are those of the products
+    bought from it in the slice's period and scope: grouped, a line counts under each supplier
+    of its product, and under "none" if it was bought from none."""
     rows = SOURCES[fact](slice_.start, slice_.end, slice_.facility)
     joins = _Joins(rows)
+    supplied = fact is Fact.SALE_LINE and (
+        DimensionKey.SUPPLIER in slice_.dimensions or DimensionKey.SUPPLIER in slice_.filters
+    )
+    bought = _bought(slice_) if supplied else None
     columns: list[ColumnElement] = []
     grouped: list[ColumnElement] = []
     for index, dimension in enumerate(slice_.dimensions):
+        if bought is not None and dimension is DimensionKey.SUPPLIER:
+            columns += [bought.c.supplier.label(f'k{index}'), null().label(f'l{index}')]
+            grouped.append(literal_column(f'k{index}'))
+            continue
         columns.append(
             dimension_expression(fact, dimension, joins, slice_.grain).label(f'k{index}')
         )
@@ -804,12 +836,16 @@ def query(fact: Fact, slice_: Slice) -> Select:
         if DIMENSIONS[dimension].facts[fact] is Availability.COLUMN:
             grouped.append(literal_column(f'k{index}'))
 
-    conditions = [
-        _matches(dimension_expression(fact, dimension, joins, slice_.grain), values)
-        if DIMENSIONS[dimension].facts[fact] is Availability.COLUMN
-        else (true() if None in values else false())
-        for dimension, values in slice_.filters.items()
-    ]
+    def condition(dimension: DimensionKey, values: Sequence[Any]) -> ColumnElement:
+        if bought is not None and dimension is DimensionKey.SUPPLIER:
+            if DimensionKey.SUPPLIER in slice_.dimensions:
+                return _matches(bought.c.supplier, values)
+            return _sold_by(rows.c.product, bought, values)
+        if DIMENSIONS[dimension].facts[fact] is Availability.COLUMN:
+            return _matches(dimension_expression(fact, dimension, joins, slice_.grain), values)
+        return true() if None in values else false()
+
+    conditions = [condition(dimension, values) for dimension, values in slice_.filters.items()]
 
     c = rows.c
     if fact is Fact.INVOICE_LINE and slice_.stamped_only:
@@ -850,6 +886,11 @@ def query(fact: Fact, slice_: Slice) -> Select:
                 )
             ).label('vat_c'),
             func.count(func.distinct(case((invoice, c.doc), else_=null()))).label('invoices'),
+            # #399: every type's documents, and the credit notes' lines as `sub_c`/`tax_c` sum
+            # the invoices'.
+            func.count(func.distinct(c.doc)).label('documents'),
+            _sum(case((c.document_type == CREDIT_NOTE, c.sub_c), else_=0)).label('credit_sub_c'),
+            _sum(case((c.document_type == CREDIT_NOTE, c.tax_c), else_=0)).label('credit_tax_c'),
         ]
     if fact is Fact.MOVEMENT:
         columns += [
@@ -857,7 +898,10 @@ def query(fact: Fact, slice_: Slice) -> Select:
             func.count(func.distinct(c.doc)).label('documents'),
         ]
 
-    statement = joins.apply(select(*columns).select_from(rows)).where(true(), *conditions)
+    statement = joins.apply(select(*columns).select_from(rows))
+    if bought is not None and DimensionKey.SUPPLIER in slice_.dimensions:
+        statement = statement.outerjoin(bought, bought.c.product == rows.c.product)
+    statement = statement.where(true(), *conditions)
     if grouped:
         statement = statement.group_by(*grouped)
     if slice_.dimensions:

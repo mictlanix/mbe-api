@@ -299,6 +299,68 @@ async def test_the_invoices_detail_by_issuer_and_status(
     assert elsewhere['total'] == 0
 
 
+async def test_documents_of_every_type_and_the_credited_amount(
+    client: AsyncClient, db: AsyncSession, book: dict[str, int]
+) -> None:
+    """#399 item 4: `fiscal_documents` counts every type, `invoices` invoices only, and `credited`
+    sums a credit note's lines as `invoiced` sums an invoice's, the detail's sums too. A credit
+    note of 40.00 (May 22) joins the book."""
+    await invoice(
+        db, datetime(2026, 5, 22, 12), [(None, '1', '40')], serial=8, fixture='credit_note'
+    )
+    measures = ('fiscal_documents', 'invoices', 'credited')
+
+    total = await _query(client, *measures)
+    with_vat = await _query(client, 'credited', vat='included')
+    grid = await _query(client, *measures, dimensions=['document_type', 'document_status'])
+    listed = await _detail(client, 'invoices')
+    notes = await _detail(
+        client, 'invoices', filters=[{'dimension': 'document_type', 'values': ['credit_note']}]
+    )
+
+    assert _totals(total) == {
+        'fiscal_documents': D(4), 'invoices': D(2), 'credited': D('40.00'),
+    }  # fmt: skip
+    assert _totals(with_vat)['credited'] == D('46.40')
+    assert _rows(grid, *measures) == {
+        ('invoice', 'stamped'): (D(2), D(2), D('0.00')),
+        ('invoice', 'cancelled'): (D(1), D(1), D('0.00')),
+        ('credit_note', 'stamped'): (D(1), D(0), D('40.00')),
+        ('payment_receipt', 'stamped'): (D(1), D(0), D('0.00')),
+    }
+    assert listed['total'] == _totals(total)['fiscal_documents']
+    assert D(listed['sums']['credited']) == D('40.00')
+    assert D(listed['sums']['invoiced']) == D('250.00')  # invoices only, as before
+    assert notes['total'] == 1 and D(notes['sums']['credited']) == D('40.00')
+
+
+async def test_issuer_rows_read_as_the_issuers_name(
+    client: AsyncClient, book: dict[str, int]
+) -> None:
+    """#399 item 3: the key stays the RFC."""
+    body = await _query(client, 'invoiced', dimensions=['issuer'])
+
+    [row] = body['rows']
+    assert (row['keys'][0]['value'], row['keys'][0]['label']) == ('EKU9003173C9', 'EMPRESA DEMO')
+
+
+async def test_the_coverage_measures_refuse_the_issuer(
+    client: AsyncClient, book: dict[str, int]
+) -> None:
+    """#399 item 1: a facility's invoices are stamped by several issuers on mbe_dev, so an
+    uninvoiced sale has no issuer to group under; the definitions say so."""
+    catalog = (await client.get(f'{URL}/catalog')).json()
+    measures = {m['key']: m for m in catalog['measures']}
+
+    for key in ('uninvoiced_sales', 'invoice_coverage', 'invoicing_lag'):
+        response = await client.post(
+            f'{URL}/query', json={'measures': [key], **MAY, 'dimensions': ['issuer']}
+        )
+        assert_problem(response, 422, 'analytics.dimension_not_applicable')
+        assert 'issuer' not in measures[key]['dimensions']
+        assert 'Not by issuer' in measures[key]['definition']
+
+
 async def test_exempt_lines_of_a_pending_invoice_are_priced_without_vat(
     client: AsyncClient, db: AsyncSession, book: dict[str, int]
 ) -> None:

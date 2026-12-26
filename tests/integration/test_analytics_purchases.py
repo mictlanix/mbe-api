@@ -204,6 +204,71 @@ async def test_purchase_against_sale(client: AsyncClient, book: dict[str, int]) 
     }  # fmt: skip
 
 
+SALE_PRICES = (
+    'average_purchase_price', 'average_sale_price', 'purchase_sale_spread',
+    'purchase_sale_spread_pct',
+)  # fmt: skip
+
+
+async def test_the_sale_price_by_supplier_is_of_the_products_bought_from_it(
+    client: AsyncClient, db: AsyncSession, book: dict[str, int]
+) -> None:
+    """#399: product 1, bought from S1 and S2, sells 2 at 150.00; product 2, bought from S1 only,
+    1 at 60.00; product 3, never bought, 1 at 100.00. S1's sale price is products 1 and 2's,
+    (300.00 + 60.00) ÷ 3; S2's product 1's; product 3's is under "none". A filter naming both
+    suppliers counts product 1 once."""
+    await sale(db, datetime(2026, 5, 7, 10), [L('1', '69.60', product=2), L('1', '116', product=3)])
+    s1, s2 = str(book['s1']), str(book['s2'])
+    both = [{'dimension': 'supplier', 'values': [s1, s2]}]
+
+    by_supplier = await _query(client, *SALE_PRICES, dimensions=['supplier'])
+    only_s1 = await _query(
+        client, *SALE_PRICES, filters=[{'dimension': 'supplier', 'values': [s1]}]
+    )
+    either = await _query(client, 'average_sale_price', filters=both)
+    unbought = await _query(
+        client, 'average_sale_price', filters=[{'dimension': 'supplier', 'values': ['']}]
+    )
+    s2_by_product = await _query(
+        client, 'average_purchase_price', 'average_sale_price', dimensions=['product'],
+        filters=[{'dimension': 'supplier', 'values': [s2]}],
+    )  # fmt: skip
+    s1_by_month = await _query(
+        client, 'average_sale_price', dimensions=['date'], grain='month',
+        filters=[{'dimension': 'supplier', 'values': [s1]}],
+    )  # fmt: skip
+    gross = await client.post(
+        f'{URL}/query', json={'measures': ['gross_sales'], **MAY, 'dimensions': ['supplier']}
+    )
+    catalog = (await client.get(f'{URL}/catalog')).json()
+
+    rows = {tuple(k['value'] for k in r['keys']): r['values'] for r in by_supplier['rows']}
+    assert {k: D(v['average_sale_price']) for k, v in rows.items()} == {
+        (s1,): D('120.00'), (s2,): D('150.00'), (None,): D('100.00'),
+    }  # fmt: skip
+    assert {k: rows[k]['purchase_sale_spread'] for k in rows} == {
+        (s1,): '37.50', (s2,): '30.00', (None,): None,
+    }  # fmt: skip
+    assert rows[(s1,)]['purchase_sale_spread_pct'] == '0.3125'
+    assert _totals(by_supplier)['average_sale_price'] == D('115.00')  # every sale
+    labels = {r['keys'][0]['value']: r['keys'][0]['label'] for r in by_supplier['rows']}
+    assert (labels[s1], labels[s2]) == ('Uno', 'Dos')
+    assert _totals(only_s1) == {
+        'average_purchase_price': D('82.50'), 'average_sale_price': D('120.00'),
+        'purchase_sale_spread': D('37.50'), 'purchase_sale_spread_pct': D('0.3125'),
+    }  # fmt: skip
+    assert _totals(either)['average_sale_price'] == D('120.00')
+    assert _totals(unbought)['average_sale_price'] == D('100.00')
+    assert _rows(s2_by_product, 'average_purchase_price', 'average_sale_price') == {
+        ('1',): (D('120.00'), D('150.00')),
+    }
+    assert _rows(s1_by_month, 'average_sale_price') == {('2026-05-01',): (D('120.00'),)}
+    assert_problem(gross, 422, 'analytics.dimension_not_applicable')
+    dimensions = {m['key']: m['dimensions'] for m in catalog['measures']}
+    assert 'supplier' in dimensions['average_sale_price']
+    assert 'supplier' not in dimensions['gross_sales']
+
+
 # ── Price history ─────────────────────────────────────────────────────────────
 
 
@@ -241,6 +306,7 @@ async def test_the_detail_has_the_previous_price_through_the_window(
     assert (may12['amount'], may12['quantity'], may12['warehouse'], may12['facility']) == (
         '480.00', '4.0000', book['away'], 2,
     )  # fmt: skip
+    assert may12['folio'] == str(may12['document_id'])  # #399: the order's number
     values = may12['figures']['values']
     assert (values['supplier'], values['supplier_name']) == (str(book['s2']), 'Dos')
     assert values['received'] == '0.0000'
