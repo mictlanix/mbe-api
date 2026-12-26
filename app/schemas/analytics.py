@@ -430,6 +430,11 @@ class AnalyticsQueryRequest(BaseModel):
     stock_options: StockOptions | None = Field(
         default=None, description='Inventory measures only; omitted gives the defaults.'
     )
+    fill_dates: bool = Field(
+        default=False,
+        description='With a date dimension, a row for every bucket of the period, an empty one '
+        'with zeros (null ratios) and its comparison (#402).',
+    )
 
     @field_validator('comparison')
     @classmethod
@@ -459,6 +464,10 @@ class AnalyticsQueryResponse(BaseModel):
     rows: list[AnalyticsRow]
     others: AnalyticsRow | None = None
     totals: AnalyticsRow
+    comparison_start: date | None = Field(
+        default=None, description='The comparison period read; null without a comparison (#401).'
+    )
+    comparison_end: date | None = None
     overlapping: bool = Field(
         description='True when one document can count in several rows (grouped by label, or '
         'orders by a line dimension), so rows can add up to more than the totals.'
