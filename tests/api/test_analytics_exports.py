@@ -24,16 +24,18 @@ from app.core.clock import local_now
 from app.core.config import settings
 from app.core.deps import CurrentUser, get_current_user
 from app.db.session import get_db
-from app.enums import AccessRight, PaymentType, SystemObject
+from app.enums import AccessRight, PaymentTerms, PaymentType, SystemObject
 from app.main import app
 from app.models.analytics import AnalyticsExport
+from app.models.commission import CommissionParticipation
 from app.models.sales import CustomerPayment
 from app.models.user import AccessPrivilege
 from app.rendering import formatting
-from app.schemas.analytics import DetailKind
+from app.schemas.analytics import AnalyticsDetailRequest, DetailKind
 from app.services.analytics import cache, exports
 from tests.analytics_export import export
 from tests.integration.analytics_seed import (
+    CREDIT_CUSTOMER,
     L,
     cash_session,
     credit_note,
@@ -206,6 +208,91 @@ async def test_without_the_cost_privilege_no_export_has_cost_or_margin(
     # #394's columns are not cost-derived, and their names do not reveal one.
     assert {'unit_price', 'discount', 'vat', 'salesperson_name'} <= set(header.split(','))
     assert_problem(refused, 403, 'auth.forbidden')
+
+
+def _resumen(response: Any) -> tuple[str, dict[str, str]]:
+    sheet = openpyxl.load_workbook(io.BytesIO(response.content))['Resumen']
+    return sheet['A1'].value, {row[0].value: row[1].value for row in sheet.iter_rows(min_row=3)}
+
+
+def _pdf_text(response: Any) -> str:
+    pages = pypdf.PdfReader(io.BytesIO(response.content)).pages
+    return ''.join(page.extract_text() for page in pages)
+
+
+async def test_an_overdue_orders_export_is_named_and_dated_today(
+    http: AsyncClient,
+    db: AsyncSession,  # noqa: F811
+    month: None,
+) -> None:
+    """#403: the list's name, "Al <today>" for a list that ignores the period, and names only."""
+    await sale(
+        db, datetime(2026, 2, 6, 11, 0), [L('1', '1160')], customer=CREDIT_CUSTOMER,
+        terms=PaymentTerms.NET_D,
+    )  # fmt: skip
+    await db.commit()
+    detail = {
+        'kind': 'orders', 'flag': 'overdue', **MAY, 'facility': 1,
+        'filters': [{'dimension': 'customer', 'values': [str(CREDIT_CUSTOMER)]}],
+    }  # fmt: skip
+    today = f'Al {local_now().date().isoformat()}'
+
+    xlsx = await _export(http, 'xlsx', detail=detail)
+    pdf = await _export(http, 'pdf', detail=detail)
+
+    assert xlsx.status_code == pdf.status_code == 200, xlsx.text
+    title, cover = _resumen(xlsx)
+    assert title == 'Pedidos a crédito vencidos'
+    assert cover['Periodo'] == today
+    assert cover['Sucursal'] == 'Matriz'
+    assert cover['Comparación'] == 'Ninguna'
+    assert cover['Filtros'] == 'Cliente: Constructora Dos'
+    text = _pdf_text(pdf)
+    for line in ('Pedidos a crédito vencidos', today, 'Matriz', 'Cliente: Constructora Dos'):
+        assert line in text
+    assert '2026-05-01' not in text
+
+
+async def test_a_query_export_writes_its_comparison_and_filters_by_name(
+    http: AsyncClient, month: None
+) -> None:
+    definition = q(
+        'net_sales', dimensions=['product'], comparison='previous_period', facility=1,
+        filters=[
+            {'dimension': 'label', 'values': ['1']},
+            {'dimension': 'customer_type', 'values': ['credit', 'cash']},
+        ],
+    )  # fmt: skip
+
+    xlsx = await _export(http, 'xlsx', query=definition)
+    pdf = await _export(http, 'pdf', query=definition)
+
+    assert xlsx.status_code == pdf.status_code == 200, xlsx.text
+    title, cover = _resumen(xlsx)
+    assert title == 'Consulta'
+    assert cover['Periodo'] == '2026-05-01 a 2026-05-31'
+    assert cover['Sucursal'] == 'Matriz'
+    assert cover['Comparación'] == 'Periodo anterior'
+    assert cover['Filtros'] == 'Etiqueta: Cementos; Tipo de cliente: Crédito, Contado'
+    text = _pdf_text(pdf)
+    for line in ('Periodo anterior', 'Etiqueta: Cementos', 'Matriz'):
+        assert line in text
+    assert 'previous_period' not in text
+
+
+async def test_a_commission_participation_filter_is_written_by_name(
+    db: AsyncSession,  # noqa: F811
+) -> None:
+    db.add(CommissionParticipation(commission_participation_id=3, name='Vendedor del pedido'))
+    await db.flush()
+    request = AnalyticsDetailRequest(
+        kind=DetailKind.COMMISSION_LINES, **MAY,
+        filters=[{'dimension': 'commission_participation', 'values': ['3']}],
+    )  # fmt: skip
+
+    written = await exports._filter_names(db, request)
+
+    assert written == 'Participación en comisión: Vendedor del pedido'
 
 
 # ── T043: refusals and background jobs ────────────────────────────────────────
