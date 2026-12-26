@@ -102,8 +102,15 @@ class Slice:
 # ── Line pricing (mirrors totals.line_amounts) ────────────────────────────────
 
 
+def _taxed(tax_rate):
+    """The rate VAT is charged at: legacy stores an exempt line's as -1, which charges none and,
+    as `1 + rate`, would divide by zero (#399; `cfdi_invoice.line_amounts` divides only above 0)."""
+    return case((tax_rate > 0, tax_rate), else_=0)
+
+
 def _priced(quantity, price, discount_rate, tax_rate, tax_included):
     """`(subtotal, tax, discount subtotal, discount tax)` of a line, unrounded, as SQL."""
+    tax_rate = _taxed(tax_rate)
     gross = quantity * price * (1 - discount_rate)
     subtotal = case((tax_included, gross / (1 + tax_rate)), else_=gross)
     tax = case((tax_included, gross - subtotal), else_=gross * tax_rate)
@@ -133,6 +140,7 @@ def _cost(quantity, cost):
 
 def _net_unit_price(price, discount_rate, tax_rate, tax_included):
     """The unit price after discount and without VAT, on the same basis as the cost."""
+    tax_rate = _taxed(tax_rate)
     net = price * (1 - discount_rate)
     return case((tax_included, net / (1 + tax_rate)), else_=net)
 

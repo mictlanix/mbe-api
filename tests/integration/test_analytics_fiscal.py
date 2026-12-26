@@ -299,6 +299,46 @@ async def test_the_invoices_detail_by_issuer_and_status(
     assert elsewhere['total'] == 0
 
 
+async def test_exempt_lines_of_a_pending_invoice_are_priced_without_vat(
+    client: AsyncClient, db: AsyncSession, book: dict[str, int]
+) -> None:
+    """#399 item 6: legacy stores an exempt line's rate as -1. Priced with `1 + rate`, a line with
+    VAT included divided by zero, so a document of only such lines summed NULL and any detail
+    listing it answered 500; a line without VAT got a negative VAT. Exempt has no VAT."""
+    for serial, price, included in ((6, '100', True), (7, '40', False)):
+        pending = await seed_fiscal_document(
+            db, 'invoice', serial=serial, issued=datetime(2026, 5, 18, 12), stamp=False
+        )
+        await db.execute(
+            delete(FiscalDocumentDetail).where(FiscalDocumentDetail.document == pending)
+        )
+        db.add(
+            FiscalDocumentDetail(
+                document=pending, product=1, product_name='Exento', quantity=D(1),
+                price=D(price), discount=D(0), tax_rate=D(-1), exchange_rate=D(1),
+                currency=CurrencyCode.MXN, tax_included=included,
+            )
+        )  # fmt: skip
+    await db.commit()
+    status = {'dimension': 'document_status', 'values': ['pending']}
+
+    only = await _detail(client, 'invoices', filters=[status])
+    both = await _detail(
+        client, 'invoices',
+        filters=[{'dimension': 'document_status', 'values': ['stamped', 'pending']}],
+    )  # fmt: skip
+    body = await _query(client, 'invoiced', 'output_vat', dimensions=['document_status'])
+    await assert_export_matches(client, {'kind': 'invoices', **MAY, 'filters': [status]})
+
+    assert {
+        (i['amount'], i['figures']['values']['subtotal'], i['figures']['values']['vat'])
+        for i in only['items']
+    } == {('100.00', '100.00', '0.00'), ('40.00', '40.00', '0.00')}
+    assert D(only['sums']['invoiced']) == D('140.00')
+    assert both['total'] == 5
+    assert _rows(body, 'invoiced', 'output_vat')[('pending',)] == (D('140.00'), D('0.00'))
+
+
 async def test_the_uninvoiced_lines_sum_to_the_query(
     client: AsyncClient, book: dict[str, int]
 ) -> None:
