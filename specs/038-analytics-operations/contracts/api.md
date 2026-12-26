@@ -76,6 +76,7 @@ AnalyticsQueryRequest:
   sort: str | None
   top: int | None
   stock_options: StockOptions | None
+  fill_dates: bool       # #402: with a date dimension, every bucket of the period (spec 037)
 
 StockOptions:
   velocity_days: int     # 30-365, default 90
