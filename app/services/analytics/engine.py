@@ -21,13 +21,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.clock import local_now
 from app.core.config import settings
-from app.core.deps import CurrentUser, can_see_every_facility, forbidden, has_any_privilege
+from app.core.deps import CurrentUser, can_see_every_facility, forbidden
 from app.core.error_codes import ErrorCode
 from app.core.errors import DomainError
 from app.enums import AccessRight, PaymentMethod, SystemObject
+from app.models.commission import CommissionAgent
 from app.models.core import Employee, Facility, Label, PointSale
 from app.models.customer import Customer
 from app.models.product import Product
+from app.models.user import AccessPrivilege
 from app.schemas.analytics import (
     AnalyticsFilter,
     AnalyticsKey,
@@ -110,17 +112,42 @@ async def resolve_scope(db: AsyncSession, current: CurrentUser, facility: int | 
 async def families(db: AsyncSession, current: CurrentUser) -> set[Family]:
     """The analytics families the caller holds (FR-060). A commission agent holds commissions
     without 112, for their own lines only (`own_commissions`, spec 038 R11)."""
-    if current.administrator:
-        return set(Family)
-    held = {
-        family
-        for family, objects in FAMILY_PRIVILEGES.items()
-        if await has_any_privilege(db, current.user_id, [(o, AccessRight.READ) for o in objects])
-    }
-    if Family.COMMISSIONS not in held and await commission_service.is_agent(
-        db, current.employee_id
-    ):
-        held.add(Family.COMMISSIONS)
+    return (await families_of(db, [current]))[current.user_id]
+
+
+async def families_of(db: AsyncSession, users: Sequence[CurrentUser]) -> dict[str, set[Family]]:
+    """`families` for each user, in two queries however many they are (#400): the read rights on
+    the families' objects, and which of them are commission agents."""
+    others = [user for user in users if not user.administrator]
+    reads: dict[str, set[int]] = {user.user_id: set() for user in others}
+    agents: set[int] = set()
+    if others:
+        wanted = {int(o) for objects in FAMILY_PRIVILEGES.values() for o in objects}
+        table = AccessPrivilege
+        rights = await db.execute(
+            select(table.user_id, table.system_object, table.privileges).where(
+                table.user_id.in_(reads), table.system_object.in_(wanted)
+            )
+        )
+        for user_id, system_object, mask in rights.all():
+            if mask & AccessRight.READ:
+                reads[user_id].add(system_object)
+        employees = {user.employee_id for user in others}
+        query = select(CommissionAgent.employee).where(CommissionAgent.employee.in_(employees))
+        agents = set((await db.execute(query)).scalars())
+    held: dict[str, set[Family]] = {}
+    for user in users:
+        if user.administrator:
+            held[user.user_id] = set(Family)
+            continue
+        found = {
+            family
+            for family, objects in FAMILY_PRIVILEGES.items()
+            if any(int(o) in reads[user.user_id] for o in objects)
+        }
+        if user.employee_id in agents:
+            found.add(Family.COMMISSIONS)
+        held[user.user_id] = found
     return held
 
 
@@ -334,12 +361,38 @@ async def check_facility_filters(
 
 
 def comparison_period(start: date, end: date, comparison: Comparison) -> tuple[date, date]:
-    """The previous period of the same length, or the same dates a year earlier (Feb 29 → 28)."""
-    if comparison is Comparison.PREVIOUS_PERIOD:
-        length = (end - start).days
-        previous_end = start - timedelta(days=1)
-        return previous_end - timedelta(days=length), previous_end
-    return _year_earlier(start), _year_earlier(end)
+    """The period a comparison reads (#401).
+
+    `previous_period`: a period starting on a 1st is shifted back by the months it spans, so
+    whole months compare with as many whole months just before (Mar → Feb 1–28, a quarter → the
+    quarter before), and month or year to date with the same days of those months, its end clamped
+    to the month's end (Mar 1–30 → Feb 1–28; Jan 1–Dec 24 → a year earlier). Any other period,
+    a single day included (Dec 1 → Nov 30), compares with the same number of days just before it.
+
+    `same_period_last_year`: the same dates a year earlier (Feb 29 → 28); whole months end on the
+    last day of the month a year earlier (Feb 2029 → Feb 1–29 2028)."""
+    whole = start.day == 1 and (end + timedelta(days=1)).day == 1
+    if comparison is Comparison.SAME_PERIOD_LAST_YEAR:
+        last = _months_earlier(end, 12) if whole else _year_earlier(end)
+        return _year_earlier(start), last
+    if start.day == 1 and start != end:
+        months = (end.year - start.year) * 12 + end.month - start.month + 1
+        last = start - timedelta(days=1) if whole else _months_earlier(end, months)
+        return _months_earlier(start, months), last
+    length = (end - start).days
+    previous_end = start - timedelta(days=1)
+    return previous_end - timedelta(days=length), previous_end
+
+
+def _months_earlier(day: date, months: int) -> date:
+    """`day` `months` months earlier; a day past that month's end is its last day, and so is a
+    month's last day."""
+    total = day.year * 12 + day.month - 1 - months
+    first = date(total // 12, total % 12 + 1, 1)
+    last = next_bucket(first, Grain.MONTH) - timedelta(days=1)
+    if (day + timedelta(days=1)).day == 1:
+        return last
+    return first.replace(day=min(day.day, last.day))
 
 
 def _year_earlier(day: date) -> date:
@@ -1259,6 +1312,15 @@ async def assemble(db: AsyncSession, prepared: Prepared, found: Found) -> Analyt
             here = buckets(definition.start, definition.end, definition.grain)
             there = buckets(before_start, before_end, definition.grain)
             position = dict(zip(here, there, strict=False))
+    if at is not None and definition.fill_dates:  # every bucket of the period (#402)
+        groups = {key[:at] + key[at + 1 :] for key in merged.sums}
+        if previous is not None:
+            groups |= {key[:at] + key[at + 1 :] for key in previous.sums}
+        kept = prepared.filters.get(DimensionKey.DATE)
+        for group in {()} if width == 1 else groups:
+            for bucket in buckets(definition.start, definition.end, definition.grain):
+                if kept is None or bucket in kept:
+                    merged.sums.setdefault((*group[:at], bucket, *group[at:]), {})
 
     totals_values = values_of(total_sums, total_slice)
     # Without dimensions the totals are the answer; a lone row would only repeat them.
@@ -1276,6 +1338,8 @@ async def assemble(db: AsyncSession, prepared: Prepared, found: Found) -> Analyt
     def comparison_of(key: Key) -> dict[str, Decimal | None] | None:
         if previous is None:
             return None
+        if at is not None and key[at] not in position:  # past the comparison's last bucket
+            return {m.value: None for m in definition.measures}
         there = _previous_key(key, dimensions, position)
         return values_of(
             previous.sums.get(there, {}), before[0], there[at] if at is not None else None
@@ -1370,6 +1434,8 @@ async def assemble(db: AsyncSession, prepared: Prepared, found: Found) -> Analyt
         rows=rows,
         others=others,
         totals=totals_row,
+        comparison_start=before[0].start if before else None,
+        comparison_end=before[0].end if before else None,
         overlapping=overlapping(definition),
     )
 

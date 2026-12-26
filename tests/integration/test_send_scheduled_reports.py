@@ -333,3 +333,39 @@ async def test_a_row_left_running_over_ten_minutes_reads_as_failed(
 
     assert (stale.outcome, stale.code) == ('failed', 'server.error')
     assert (fresh.outcome, fresh.code) == ('running', None)
+
+
+# ── No recipients: the owner (#400) ───────────────────────────────────────────
+
+
+async def _without_recipients(db: AsyncSession, schedule: int) -> None:
+    table = AnalyticsScheduleRecipient
+    await db.execute(delete(table).where(table.analytics_schedule == schedule))
+    await db.commit()
+
+
+async def test_a_schedule_without_recipients_goes_to_the_owner(
+    db: AsyncSession, schedule: int, mailer: FakeMailer
+) -> None:
+    await _without_recipients(db, schedule)
+
+    await job.run(db, NOW)
+
+    send = await _only_send(db)
+    assert (send.outcome, send.code) == (SENT, None)
+    assert json.loads(send.recipients) == {'sent_to': ['ana'], 'dropped': []}
+    assert [m.to for m in mailer.sent] == [['ana@example.com']]
+
+
+async def test_an_owner_without_an_email_is_skipped_with_no_recipients(
+    db: AsyncSession, schedule: int, mailer: FakeMailer
+) -> None:
+    await _without_recipients(db, schedule)
+    (await db.get(User, 'ana')).email = ''
+    await db.commit()
+
+    await job.run(db, NOW)
+
+    send = await _only_send(db)
+    assert (send.outcome, send.code) == (SKIPPED, 'email.no_recipients')
+    assert mailer.sent == []

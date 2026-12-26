@@ -47,14 +47,19 @@ REQUESTS: dict[ViewKind, type[BaseModel]] = {
     ViewKind.CUSTOMER: AnalyticsCustomerRequest,
 }
 DATES = frozenset({'start', 'end'})
+#: The key under which the stored definition keeps the client's `presentation` (#400). No request
+#: model has it, so parsing the definition ignores it.
+PRESENTATION = '_presentation'
 
 
 def request_of(
     kind: ViewKind, definition: dict[str, Any], period: AnalyticsPeriod, today: date
 ) -> Any:
     """The kind's request for the period resolved against `today`, or `analytics.view_invalid`
-    naming the first field that no longer validates (`key`, a dotted path) and why."""
+    naming the first field that no longer validates (`key`, a dotted path) and why. A reversed
+    or too long period is `analytics.period_invalid`, as the kind's route answers it."""
     start, end = periods.resolve(period, today)
+    engine.validate_period(start, end)
     try:
         return REQUESTS[kind].model_validate({**definition, 'start': start, 'end': end})
     except ValidationError as exc:
@@ -91,9 +96,24 @@ def period_of(row: AnalyticsView) -> AnalyticsPeriod:
     return AnalyticsPeriod.model_validate_json(row.period)
 
 
+def stored(row: AnalyticsView) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """The stored definition and the presentation kept beside it."""
+    definition = json.loads(row.definition)
+    return definition, definition.pop(PRESENTATION, None)
+
+
 def resolved(row: AnalyticsView) -> Any:
     """The view's request with its period resolved today, in business time."""
-    return request_of(kind_of(row), json.loads(row.definition), period_of(row), local_today())
+    return request_of(kind_of(row), stored(row)[0], period_of(row), local_today())
+
+
+def problem_of(row: AnalyticsView) -> str | None:
+    """The code a run would refuse the view with before querying, or None when it validates."""
+    try:
+        resolved(row)
+    except DomainError as exc:
+        return exc.code.value
+    return None
 
 
 async def _validated(
@@ -101,12 +121,17 @@ async def _validated(
     kind: ViewKind,
     definition: dict[str, Any],
     period: AnalyticsPeriod,
+    presentation: dict[str, Any] | None,
     current: CurrentUser,
 ) -> str:
-    """The definition to store: parsed and checked as the owner, without its dates."""
+    """The definition to store: parsed and checked as the owner, without its dates, and with the
+    presentation beside it."""
     request = request_of(kind, definition, period, local_today())
     await check(db, kind, request, current)
-    return json.dumps(request.model_dump(mode='json', exclude_unset=True, exclude=DATES))
+    found = request.model_dump(mode='json', exclude_unset=True, exclude=DATES)
+    if presentation is not None:
+        found[PRESENTATION] = presentation
+    return json.dumps(found)
 
 
 async def _unique_name(db: AsyncSession, owner: str, name: str, view: int | None = None) -> None:
@@ -155,14 +180,19 @@ async def _shared_with(db: AsyncSession, views: list[int]) -> dict[int, list[str
 
 
 def response_of(row: AnalyticsView, shared_with: list[str]) -> AnalyticsViewResponse:
+    definition, presentation = stored(row)
+    problem = problem_of(row)
     return AnalyticsViewResponse(
         analytics_view_id=row.analytics_view_id,
         name=row.name,
         kind=kind_of(row),
         owner=row.user,
-        definition=json.loads(row.definition),
+        definition=definition,
         period=period_of(row),
         shared_with=shared_with,
+        presentation=presentation,
+        valid=problem is None,
+        problem=problem,
         creation_time=row.creation_time,
         modification_time=row.modification_time,
     )
@@ -220,7 +250,9 @@ async def owned(db: AsyncSession, view: int, current: CurrentUser) -> AnalyticsV
 async def create(
     db: AsyncSession, data: AnalyticsViewCreate, current: CurrentUser
 ) -> AnalyticsView:
-    definition = await _validated(db, data.kind, data.definition, data.period, current)
+    definition = await _validated(
+        db, data.kind, data.definition, data.period, data.presentation, current
+    )
     await _unique_name(db, current.user_id, data.name)
     shared = await _sharable(db, data.shared_with, current.user_id)
     now = local_now().replace(microsecond=0)
@@ -246,8 +278,12 @@ async def update(
     """Rename, change the definition, period or sharing. Every save validates the view again."""
     row = await owned(db, view, current)
     period = data.period or period_of(row)
-    definition = data.definition if data.definition is not None else json.loads(row.definition)
-    row.definition = await _validated(db, kind_of(row), definition, period, current)
+    definition, presentation = stored(row)
+    if data.definition is not None:
+        definition = data.definition
+    if 'presentation' in data.model_fields_set:
+        presentation = data.presentation
+    row.definition = await _validated(db, kind_of(row), definition, period, presentation, current)
     row.period = period.model_dump_json(exclude_none=True)
     if data.name is not None:
         await _unique_name(db, row.user, data.name, view)

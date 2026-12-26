@@ -422,3 +422,90 @@ async def test_deleting_the_owner_removes_their_views(
     assert (await db.get(AnalyticsView, kept['analytics_view_id'])) is not None
     shares = (await db.execute(select(AnalyticsViewShare))).scalars().all()
     assert shares == []
+
+
+# ── #400: detail dates, validity, presentation, reversed periods ──────────────
+
+
+async def test_a_detail_view_run_echoes_its_resolved_dates(
+    client: AsyncClient, book: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    saved = await _save(
+        client,
+        {
+            'name': 'Pedidos',
+            'kind': 'detail',
+            'definition': {'kind': 'orders'},
+            'period': LAST_MONTH,
+        },
+    )
+    _on(monkeypatch, date(2026, 6, 10))
+
+    ran = await client.post(f'{VIEWS}/{saved["analytics_view_id"]}/run')
+
+    assert ran.status_code == 200, ran.text
+    assert (ran.json()['start'], ran.json()['end']) == ('2026-05-01', '2026-05-31')
+
+
+async def test_a_view_that_no_longer_validates_is_flagged_in_the_list(
+    client: AsyncClient, db: AsyncSession
+) -> None:
+    good = await _save(client, _query_view())
+    now = local_now().replace(microsecond=0)
+    db.add(
+        AnalyticsView(
+            user='tester', name='Vieja', kind=0,
+            definition=json.dumps({'measures': ['net_sales'], 'dimensions': ['retired_dimension']}),
+            period=json.dumps(LAST_MONTH), creation_time=now, modification_time=now,
+        )
+    )  # fmt: skip
+    await db.commit()
+
+    listed = {v['name']: v for v in (await client.get(VIEWS)).json()}
+
+    assert (good['valid'], good['problem']) == (True, None)
+    assert (listed['Ventas']['valid'], listed['Ventas']['problem']) == (True, None)
+    assert (listed['Vieja']['valid'], listed['Vieja']['problem']) == (
+        False,
+        'analytics.view_invalid',
+    )
+    old = listed['Vieja']['analytics_view_id']
+    assert (await client.get(f'{VIEWS}/{old}')).json()['valid'] is False
+
+
+async def test_presentation_is_stored_and_returned_as_given(
+    client: AsyncClient, db: AsyncSession, book: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    presentation = {'view': 'chart', 'hide_others': True, 'columns': [1, 'a', None]}
+    saved = await _save(client, _query_view() | {'presentation': presentation})
+    view = saved['analytics_view_id']
+    url = f'{VIEWS}/{view}'
+
+    assert saved['presentation'] == presentation
+    assert saved['definition'] == {'measures': ['net_sales'], 'dimensions': ['product']}
+    assert (await client.get(url)).json()['presentation'] == presentation
+    renamed = await client.patch(url, json={'name': 'Otra', 'definition': {'measures': ['units']}})
+    assert renamed.json()['presentation'] == presentation
+    _on(monkeypatch, date(2026, 6, 10))
+    assert (await client.post(f'{url}/run')).status_code == 200
+
+    changed = await client.patch(url, json={'presentation': {'view': 'table'}})
+    assert changed.json()['presentation'] == {'view': 'table'}
+    cleared = await client.patch(url, json={'presentation': None})
+    assert cleared.json()['presentation'] is None
+    db.expire_all()
+    assert json.loads((await db.get(AnalyticsView, view)).definition) == {'measures': ['units']}
+
+
+async def test_a_reversed_fixed_period_is_a_coded_problem(client: AsyncClient) -> None:
+    body = _query_view() | {'period': {'key': 'fixed', 'start': '2026-05-31', 'end': '2026-05-01'}}
+
+    created = await client.post(VIEWS, json=body)
+    saved = await _save(client, _query_view())
+    changed = await client.patch(
+        f'{VIEWS}/{saved["analytics_view_id"]}', json={'period': body['period']}
+    )
+
+    problem = assert_problem(created, 422, 'analytics.period_invalid')
+    assert problem['params']['start'] == '2026-05-31'
+    assert_problem(changed, 422, 'analytics.period_invalid')

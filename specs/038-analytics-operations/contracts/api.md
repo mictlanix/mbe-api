@@ -27,6 +27,7 @@ The pseudo-schemas below are checked against `/openapi.json` by `tests/unit/test
 | PATCH | `/analytics/schedules/{analytics_schedule_id}` | owner | Change or enable/disable |
 | DELETE | `/analytics/schedules/{analytics_schedule_id}` | owner | Delete (its send history is deleted with it) |
 | GET | `/analytics/schedules/{analytics_schedule_id}/sends` | owner, administrator | Send history, newest first, paged |
+| GET | `/analytics/recipients` | any analytics family | Active users to share with or send to, paged (#400) |
 
 **Families** (research R17), checked as `require_any_privilege(..., READ)`:
 - **Inventory**: 67, 32, 99. Value, turnover, days of inventory and the purchase-sale spread also need the cost privilege (37, 38, 39).
@@ -75,6 +76,7 @@ AnalyticsQueryRequest:
   sort: str | None
   top: int | None
   stock_options: StockOptions | None
+  fill_dates: bool       # #402: with a date dimension, every bucket of the period (spec 037)
 
 StockOptions:
   velocity_days: int     # 30-365, default 90
@@ -333,12 +335,14 @@ AnalyticsViewCreate:
   definition: dict
   period: AnalyticsPeriod
   shared_with: [str, ...]
+  presentation: dict | None   # #400
 
 AnalyticsViewUpdate:
   name: str | None
   definition: dict | None
   period: AnalyticsPeriod | None
   shared_with: [str, ...] | None
+  presentation: dict | None   # given: replaces it; null clears it
 
 AnalyticsPeriod:
   key: RelativePeriod
@@ -354,12 +358,17 @@ AnalyticsViewResponse:
   definition: dict
   period: AnalyticsPeriod
   shared_with: [str, ...]
+  presentation: dict | None
+  valid: bool              # #400
+  problem: str | None      # the code a run would answer when not valid
   creation_time: datetime
   modification_time: datetime
 ```
 
-- **Relative periods:** `RelativePeriod` is one of `today`, `yesterday`, `this_week`, `this_month`, `this_quarter`, `this_year`, `last_week`, `last_month`, `last_quarter`, `last_year`, `last_n_days` (needs `days`, 1–3,650; the N days ending today) or `fixed` (needs `start` and `end`, start not after end). `days` goes only with `last_n_days`, and `start`/`end` only with `fixed`; otherwise 422.
-- **Run:** `POST /views/{id}/run` returns the same response as the view's route (query, dashboard, detail or customer). It takes the optional `If-None-Match` and caching of that route.
+- **Relative periods:** `RelativePeriod` is one of `today`, `yesterday`, `this_week`, `this_month`, `this_quarter`, `this_year`, `last_week`, `last_month`, `last_quarter`, `last_year`, `last_n_days` (needs `days`, 1–3,650; the N days ending today) or `fixed` (needs `start` and `end`, start not after end). `days` goes only with `last_n_days`, and `start`/`end` only with `fixed`; otherwise 422. A `fixed` period whose start follows its end, or any period over five years, is 422 `analytics.period_invalid`, as the routes answer it (#400).
+- **Validity:** `valid` and `problem` say whether the view would run today: its period resolved and its definition parsed against the catalog, as a run checks them before querying, with nothing run (#400). `problem` is `analytics.view_invalid` or `analytics.period_invalid`, null when valid. The caller's privileges are not part of it: a run still checks them.
+- **Presentation:** `presentation` is the client's own (chart or table, hidden rows, and so on). The server stores it beside the definition and returns it as given, never reading it (#400).
+- **Run:** `POST /views/{id}/run` returns the same response as the view's route (query, dashboard, detail or customer). It takes the optional `If-None-Match` and caching of that route. Each answer carries the dates the period resolved to: the query's `definition`, the dashboard's and customer 360's `start` and `end`, and since #400 the detail's `start` and `end`.
 - **Sharing:** `shared_with` holds user ids, which must be active users (an unknown or inactive one is `resource.not_found` for `user`). The owner is left out of the list. Only the owner changes or deletes a view; a shared user is refused with `auth.forbidden` (empty `required`), anyone else gets `resource.not_found`. `shared_with` is shown only to the owner; shared users see an empty list.
 
 ## Schedules
@@ -389,6 +398,9 @@ AnalyticsScheduleUpdate:
 AnalyticsScheduleResponse:
   analytics_schedule_id: int
   analytics_view: int
+  view_name: str           # #400
+  owner: str               # the view's owner
+  owner_name: str | None   # the owner's employee name
   cadence: Cadence
   weekdays: [int, ...]
   month_day: int | None
@@ -398,6 +410,12 @@ AnalyticsScheduleResponse:
   recipients: [str, ...]
   enabled: bool
   next_run_time: datetime
+  last_send: AnalyticsLastSend | None   # the latest attempt; null before any
+
+AnalyticsLastSend:
+  occurrence: datetime
+  outcome: SendOutcome
+  code: str | None
 
 AnalyticsSendResponse:
   analytics_send_id: int
@@ -410,9 +428,16 @@ AnalyticsSendResponse:
   dropped: [str, ...]
   size: int | None
   row_count: int | None
+
+AnalyticsRecipient:
+  user_id: str
+  name: str | None         # the employee's name
 ```
 
 - **Recipients:** user ids, at most 10, each an active user who holds the view's families (and the cost privilege when it has a sensitive measure). Otherwise `analytics.recipient_ineligible`.
+- **No recipients:** an empty `recipients` sends to the owner alone, recorded in `sent_to` (#400). When the owner's record has no email the send is skipped with `email.no_recipients`.
+- **The list:** each schedule names its view (`view_name`), its owner (`owner`, `owner_name`) and its latest send (`last_send`, as the send history reads it: a row left running over 10 minutes is failed), so an administrator's list needs no other call.
+- **Choosing users:** `GET /analytics/recipients?search=&view=&skip=&limit=` (default 20, at most 100) lists active users by user id, `ListResponse[AnalyticsRecipient]`, for any holder of an analytics family. `search` matches part of the user id or the employee name. With `view`, a view the caller can open (`resource.not_found` otherwise), only the users who may receive it, by the rule above, with the view's export checked as its owner (#400).
 - **The mail:** the email goes to the address on each user record, with the report attached and a one-line body naming the view, the period and `as_of`.
 - **The run job:** `uv run python -m app.jobs.send_scheduled_reports`, every 5 minutes, on the one instance where `SCHEDULED_REPORTS_ENABLED=true`.
 
