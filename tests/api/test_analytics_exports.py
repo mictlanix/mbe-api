@@ -27,10 +27,11 @@ from app.db.session import get_db
 from app.enums import AccessRight, PaymentTerms, PaymentType, SystemObject
 from app.main import app
 from app.models.analytics import AnalyticsExport
+from app.models.commission import CommissionParticipation
 from app.models.sales import CustomerPayment
 from app.models.user import AccessPrivilege
 from app.rendering import formatting
-from app.schemas.analytics import DetailKind
+from app.schemas.analytics import AnalyticsDetailRequest, DetailKind
 from app.services.analytics import cache, exports
 from tests.analytics_export import export
 from tests.integration.analytics_seed import (
@@ -277,6 +278,21 @@ async def test_a_query_export_writes_its_comparison_and_filters_by_name(
     for line in ('Periodo anterior', 'Etiqueta: Cementos', 'Matriz'):
         assert line in text
     assert 'previous_period' not in text
+
+
+async def test_a_commission_participation_filter_is_written_by_name(
+    db: AsyncSession,  # noqa: F811
+) -> None:
+    db.add(CommissionParticipation(commission_participation_id=3, name='Vendedor del pedido'))
+    await db.flush()
+    request = AnalyticsDetailRequest(
+        kind=DetailKind.COMMISSION_LINES, **MAY,
+        filters=[{'dimension': 'commission_participation', 'values': ['3']}],
+    )  # fmt: skip
+
+    written = await exports._filter_names(db, request)
+
+    assert written == 'Participación en comisión: Vendedor del pedido'
 
 
 # ── T043: refusals and background jobs ────────────────────────────────────────

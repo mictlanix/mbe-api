@@ -35,6 +35,7 @@ from app.core.deps import CurrentUser
 from app.core.error_codes import ErrorCode
 from app.core.errors import DomainError, not_found
 from app.models.analytics import AnalyticsExport, AnalyticsView
+from app.models.commission import CommissionParticipation
 from app.models.core import Employee, Facility, Warehouse
 from app.models.supplier import Supplier
 from app.rendering import formatting
@@ -682,7 +683,9 @@ async def build_table(
     db: AsyncSession, checked: Checked, *, count_only: bool = False
 ) -> tuple[int, Any]:
     """`(rows, answer)`: the source run as its route runs it. `count_only` skips a detail's rows."""
-    cover = await _cover(db, checked)
+    # A detail or kardex counted only builds no table, so it needs no cover.
+    counted = count_only and checked.source in (ExportSource.DETAIL, ExportSource.KARDEX)
+    cover = [] if counted else await _cover(db, checked)
     cost = Family.COST in checked.families
     match checked.source:
         case ExportSource.QUERY:
@@ -800,22 +803,37 @@ DIMENSION_NAMES = {
     DimensionKey.DOCUMENT_STATUS: 'Estado del documento',
     DimensionKey.DOCUMENT_TYPE: 'Tipo de documento',
 }
-#: The coded filter values in Spanish; the buckets and an issuer's RFC are written as given.
-VALUE_NAMES = {
-    'credit': 'Crédito',
-    'cash': 'Contado',
-    'immediate': 'Contado',
-    'overdue': 'Vencido',
-    'current': 'Vigente',
-    'provisional': 'Provisional',
-    'closed': 'Cerrada',
-    'stamped': 'Timbrado',
-    'cancelled': 'Cancelado',
-    'pending': 'Pendiente',
-    'invoice': 'Factura',
-    'credit_note': 'Nota de crédito',
-    'payment_receipt': 'Recibo de pago',
-}
+#: The coded filter values in Spanish, per dimension: the buckets and movement types as mbe-ui
+#: names them (`agingBucketLabel`, `dueBucketLabel`, `kardexSourceLabel`); an issuer's RFC is
+#: written as given.
+VALUE_NAMES: dict[DimensionKey, dict[Any, str]] = {
+    DimensionKey.CUSTOMER_TYPE: {'credit': 'Crédito', 'cash': 'Contado'},
+    DimensionKey.PAYMENT_TERMS: {'immediate': 'Contado', 'credit': 'Crédito'},
+    DimensionKey.AGING_BUCKET: {
+        'current': 'Al corriente', '1-30': '1–30 días', '31-60': '31–60 días',
+        '61-90': '61–90 días', '90+': 'Más de 90 días',
+    },
+    DimensionKey.DUE_BUCKET: {
+        'overdue': 'Vencido', '1-7': 'Vence en 1–7 días', '8-30': 'Vence en 8–30 días',
+        '31-60': 'Vence en 31–60 días', '60+': 'Vence en más de 60 días',
+    },
+    DimensionKey.COMMISSION_STATUS: {'provisional': 'Provisional', 'closed': 'Cerrada'},
+    DimensionKey.DOCUMENT_STATUS: {
+        'stamped': 'Timbrado', 'cancelled': 'Cancelado', 'pending': 'Pendiente',
+    },
+    DimensionKey.DOCUMENT_TYPE: {
+        'invoice': 'Factura', 'credit_note': 'Nota de crédito',
+        'payment_receipt': 'Recibo de pago',
+    },
+    DimensionKey.MOVEMENT_TYPE: {
+        1: 'Pedido', 2: 'Devolución', 3: 'Salida de almacén', 4: 'Entrada de almacén',
+        5: 'Traspaso', 6: 'Orden de compra', 7: 'Devolución a proveedor',
+        8: 'Ajuste (sistema anterior)', 9: 'Conversión de producto',
+        10: 'Itinerario de reparto', 12: 'Conteo físico', 13: 'Entrega en mostrador',
+    },
+}  # fmt: skip
+#: The "none" value as mbe-ui shows it: "Sin agente" for an agent, else "Sin valor".
+NO_AGENT = {DimensionKey.SALES_AGENT, DimensionKey.SALESPERSON}
 
 
 def detail_title(request: AnalyticsDetailRequest) -> str:
@@ -840,12 +858,17 @@ def as_of(request: Any) -> date | None:
 OWN_NAMES = {
     DimensionKey.WAREHOUSE: (Warehouse, Warehouse.warehouse_id),
     DimensionKey.SUPPLIER: (Supplier, Supplier.supplier_id),
+    DimensionKey.COMMISSION_PARTICIPATION: (
+        CommissionParticipation,
+        CommissionParticipation.commission_participation_id,
+    ),
 }
 
 
 async def _filter_names(db: AsyncSession, request: Any) -> str:
     """Each filter as "<dimension>: <values>", the values named as the query rows label them
-    (`engine.resolve_labels`), coded values in Spanish, brand and model as given."""
+    (`engine.resolve_labels`), coded values and "none" in Spanish as mbe-ui shows them, brand and
+    model as given."""
     grain = getattr(request, 'grain', Grain.DAY)
     written = []
     for item in getattr(request, 'filters', []):
@@ -858,15 +881,17 @@ async def _filter_names(db: AsyncSession, request: Any) -> str:
 
         def name(value: Any, given: str) -> str:
             if value is None:
-                return engine.NONE_LABEL
+                return 'Sin agente' if dimension in NO_AGENT else 'Sin valor'
             if dimension in (DimensionKey.BRAND, DimensionKey.MODEL):
                 return given
-            if isinstance(value, str):
-                return VALUE_NAMES.get(value, value)
+            if dimension in VALUE_NAMES:
+                return VALUE_NAMES[dimension].get(value, given)
             if dimension is DimensionKey.WEEKDAY:
                 return dict(WEEKDAYS).get(value, given)
             if dimension is DimensionKey.PAYMENT_METHOD:
                 return formatting.method_name(value)
+            if dimension is DimensionKey.CASH_SESSION:
+                return f'Sesión {value}'
             return engine.key_label(dimension, value, grain, looked_up, None)
 
         names = [name(v, given) for v, given in zip(values, item.values, strict=True)]
