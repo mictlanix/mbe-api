@@ -152,6 +152,13 @@ _COMMISSIONS, _FISCAL, _PURCHASES = Family.COMMISSIONS, Family.FISCAL, Family.PU
 
 #: Caveats the definitions repeat (research R4; spec FR-121).
 AT_CURRENT_COST = "At current cost: today's list-0 cost without VAT, not the cost on the day."
+#: Why the coverage measures refuse `issuer` (#399): an uninvoiced sale has no issuer yet, and its
+#: facility does not say which one it will have: on mbe_dev a quarter of 2026's invoices of sales
+#: are stamped by another taxpayer than the sale's facility's.
+NO_ISSUER = (
+    'Not by issuer: an uninvoiced sale has no issuer yet, and its facility does not tell which '
+    'taxpayer will invoice it.'
+)
 RECEIVABLE_CAVEAT = (
     '2025 month-ends understate the receivable by up to $2.79M, because legacy orders flagged '
     'paid without a zero-balance time count as closed; exact from 2026-01.'
@@ -452,7 +459,8 @@ MEASURES: dict[MeasureKey, Measure] = {
         ),
         _measure(
             MeasureKey.INVOICES, 'Invoices', 'count', _INV, family=_FISCAL,
-            definition='Distinct invoices issued in the period.',
+            definition='Distinct invoices issued in the period; stamped by default. Invoices '
+            'only: fiscal_documents counts every type.',
         ),
         _measure(
             MeasureKey.STANDALONE_INVOICED, 'Standalone invoiced', 'money', _INV,
@@ -474,17 +482,29 @@ MEASURES: dict[MeasureKey, Measure] = {
         ),
         _measure(
             MeasureKey.UNINVOICED_SALES, 'Uninvoiced sales', 'money', _COVER,
-            family=_FISCAL, vat=True, definition='Sales of the period − invoiced sales.',
+            family=_FISCAL, vat=True,
+            definition='Sales of the period − invoiced sales. ' + NO_ISSUER,
         ),
         _measure(
             MeasureKey.INVOICE_COVERAGE, 'Invoice coverage', 'ratio', _COVER,
             family=_FISCAL, additive=False,
-            definition='Invoiced sales ÷ (invoiced + uninvoiced sales).',
+            definition='Invoiced sales ÷ (invoiced + uninvoiced sales). ' + NO_ISSUER,
         ),
         _measure(
             MeasureKey.INVOICING_LAG, 'Invoicing lag', 'days', _COVER,
             family=_FISCAL, additive=False,
-            definition='Days from the sale to its first invoice, weighted by invoiced amount.',
+            definition='Days from the sale to its first invoice, weighted by invoiced amount. '
+            + NO_ISSUER,
+        ),
+        _measure(
+            MeasureKey.FISCAL_DOCUMENTS, 'Fiscal documents', 'count', _INV, family=_FISCAL,
+            definition='Distinct fiscal documents issued in the period, of every type: invoices, '
+            'credit notes and payment receipts; stamped by default.',
+        ),
+        _measure(
+            MeasureKey.CREDITED, 'Credited', 'money', _INV, family=_FISCAL, vat=True,
+            definition='Credit note lines issued in the period, as invoiced sums invoice lines; '
+            'stamped by default.',
         ),
         # ── Purchases (R13) ──
         _measure(
@@ -511,12 +531,14 @@ MEASURES: dict[MeasureKey, Measure] = {
         _measure(
             MeasureKey.AVERAGE_SALE_PRICE, 'Average sale price', 'money', _SALE,
             family=_PURCHASES, additive=False,
-            definition='Gross sales without VAT ÷ units sold.',
+            definition='Gross sales without VAT ÷ units sold. By supplier: of the products '
+            'bought from that supplier in the period.',
         ),
         _measure(
             MeasureKey.PURCHASE_SALE_SPREAD, 'Purchase-sale spread', 'money', _PURCH, _SALE,
             family=_PURCHASES, sensitive=True, additive=False,
-            definition='Average sale price − average purchase price.',
+            definition='Average sale price − average purchase price. By supplier: the '
+            'sale price of the products bought from it against what it charged.',
         ),
         _measure(
             MeasureKey.PURCHASE_SALE_SPREAD_PCT, 'Purchase-sale spread %', 'ratio', _PURCH, _SALE,
@@ -661,10 +683,25 @@ LINE_DIMENSIONS = frozenset(
 )  # fmt: skip
 
 
+#: The measures whose sale lines take `supplier` although the sale line fact refuses it (#399):
+#: a line counts under each supplier its product was bought from in the period and scope, and
+#: under "none" if it was bought from none (`facts.query`). The other sales measures refuse it.
+SUPPLIED_SALE_MEASURES = frozenset(
+    {
+        MeasureKey.AVERAGE_SALE_PRICE, MeasureKey.PURCHASE_SALE_SPREAD,
+        MeasureKey.PURCHASE_SALE_SPREAD_PCT,
+    }
+)  # fmt: skip
+
+
 def applicable(measure: MeasureKey, dimension: DimensionKey) -> bool:
     """Whether `measure` can be grouped or filtered by `dimension`: no fact it reads refuses it."""
     facts = DIMENSIONS[dimension].facts
-    return all(facts[fact] is not REFUSED for fact in MEASURES[measure].facts)
+    supplied = dimension is DimensionKey.SUPPLIER and measure in SUPPLIED_SALE_MEASURES
+    return all(
+        facts[fact] is not REFUSED or (supplied and fact is _SALE)
+        for fact in MEASURES[measure].facts
+    )
 
 
 def facts_for(measures: Iterable[MeasureKey]) -> set[Fact]:

@@ -27,7 +27,9 @@ from app.core.errors import DomainError
 from app.enums import AccessRight, PaymentMethod, SystemObject
 from app.models.core import Employee, Facility, Label, PointSale
 from app.models.customer import Customer
+from app.models.fiscal import TaxpayerIssuer
 from app.models.product import Product
+from app.models.supplier import Supplier
 from app.schemas.analytics import (
     AnalyticsFilter,
     AnalyticsKey,
@@ -725,6 +727,8 @@ def _fiscal_measures(sums: Mapping[str, Any], with_vat: bool) -> dict[MeasureKey
         MeasureKey.INVOICES: Decimal(get('invoice_line.invoices')),
         MeasureKey.STANDALONE_INVOICED: money(amount('invoice_line', 'standalone_')),
         MeasureKey.PAYMENT_RECEIPTS: money(get('invoice_line.receipt_c')),
+        MeasureKey.FISCAL_DOCUMENTS: Decimal(get('invoice_line.documents')),
+        MeasureKey.CREDITED: money(amount('invoice_line', 'credit_')),
         MeasureKey.OUTPUT_VAT: money(get('invoice_line.vat_c')),
         MeasureKey.INVOICED_SALES: money(amount('invoice_coverage', 'inv_')),
         MeasureKey.UNINVOICED_SALES: money(
@@ -878,7 +882,8 @@ async def resolve_labels(
     keys = list(keys)
     found: dict[tuple[DimensionKey, Any], str] = {}
     for index, dimension in enumerate(dimensions):
-        ids = sorted({key[index] for key in keys if isinstance(key[index], int)})
+        kind = str if dimension is DimensionKey.ISSUER else int  # an issuer's key is its RFC
+        ids = sorted({key[index] for key in keys if isinstance(key[index], kind)})
         if not ids:
             continue
         match dimension:
@@ -904,6 +909,14 @@ async def resolve_labels(
                 )
             case DimensionKey.LABEL:
                 rows = select(Label.label_id, Label.name).where(Label.label_id.in_(ids))
+            case DimensionKey.SUPPLIER:
+                rows = select(Supplier.supplier_id, Supplier.name).where(
+                    Supplier.supplier_id.in_(ids)
+                )
+            case DimensionKey.ISSUER:  # unnamed, it reads as its RFC
+                rows = select(TaxpayerIssuer.taxpayer_issuer_id, TaxpayerIssuer.name).where(
+                    TaxpayerIssuer.taxpayer_issuer_id.in_(ids), TaxpayerIssuer.name.is_not(None)
+                )
             case _:
                 continue
         for value, text in (await db.execute(rows)).all():

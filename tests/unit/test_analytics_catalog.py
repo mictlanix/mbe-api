@@ -210,6 +210,7 @@ NEW_MEASURES: dict[Family, dict[MeasureKind, set[MeasureKey]]] = {
             MeasureKey.INVOICED, MeasureKey.INVOICES, MeasureKey.STANDALONE_INVOICED,
             MeasureKey.PAYMENT_RECEIPTS, MeasureKey.OUTPUT_VAT, MeasureKey.INVOICED_SALES,
             MeasureKey.UNINVOICED_SALES, MeasureKey.INVOICE_COVERAGE, MeasureKey.INVOICING_LAG,
+            MeasureKey.FISCAL_DOCUMENTS, MeasureKey.CREDITED,  # #399
         },
     },
     Family.PURCHASES: {

@@ -154,11 +154,13 @@ Units follow spec 037: money, quantity, count, ratio, days. "Cost" marks a sensi
 | Key | Unit | Definition |
 |---|---|---|
 | `invoiced` | money | Invoice lines (type 0), by status filter (default stamped) |
-| `invoices` | count | Distinct invoices |
+| `invoices` | count | Distinct invoices (type 0 only; credit notes and receipts are in `fiscal_documents`) |
+| `fiscal_documents` | count | Distinct fiscal documents of every type: invoices, credit notes, payment receipts (#399) |
+| `credited` | money | Credit note lines (type 100), with or without VAT as `invoiced`, by status filter (default stamped) (#399) |
 | `standalone_invoiced` | money | Invoice lines with no sale line |
 | `payment_receipts` | money | Type 200 documents' `payment_amount` |
 | `output_vat` | money | Invoice VAT − credit note VAT (stamped, live), both from `invoice_line`, so it groups by issuer |
-| `invoiced_sales`, `uninvoiced_sales` | money | Coverage fact (R12) |
+| `invoiced_sales`, `uninvoiced_sales` | money | Coverage fact (R12); none of the coverage measures takes `issuer` (#399) |
 | `invoice_coverage` | ratio | invoiced_sales ÷ (invoiced + uninvoiced) |
 | `invoicing_lag` | days | Weighted average days, sale to first invoice |
 
@@ -170,7 +172,7 @@ Units follow spec 037: money, quantity, count, ratio, days. "Cost" marks a sensi
 | `purchase_quantity`, `received_quantity` | quantity | | |
 | `purchase_orders` | count | | |
 | `average_purchase_price` | money | | purchases ÷ purchase quantity |
-| `average_sale_price` | money | | gross sales without VAT ÷ units sold (spec 037) |
+| `average_sale_price` | money | | gross sales without VAT ÷ units sold (spec 037); by supplier, of the products bought from it in the period (#399) |
 | `purchase_sale_spread` | money | ✓ | Sale − purchase average price |
 | `purchase_sale_spread_pct` | ratio | ✓ | Spread ÷ average sale price |
 
@@ -180,7 +182,7 @@ Units follow spec 037: money, quantity, count, ratio, days. "Cost" marks a sensi
 |---|---|---|
 | `warehouse` | stock, stock_today, movement, purchase_line; sale_line, refund_line (the line's, #387) | warehouse id |
 | `movement_type` | movement | `TransactionType` |
-| `supplier` | stock, stock_today, movement (the product's); purchase_line, payable (the PO's) | supplier id |
+| `supplier` | stock, stock_today, movement (the product's); purchase_line, payable (the PO's); sale_line for the sale price measures only (each supplier the product was bought from in the period, #399) | supplier id |
 | `aging_bucket` | receivable, payable | current, 1-30, 31-60, 61-90, 90+ |
 | `due_bucket` | receivable, payable | overdue, 1-7, 8-30, 31-60, 60+ |
 | `sales_agent` | receivable, credit_flow | employee id (the customer's agent) |
