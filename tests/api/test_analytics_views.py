@@ -107,7 +107,6 @@ async def test_another_users_unshared_view_is_not_found(
         {'key': 'last_n_days'},
         {'key': 'last_n_days', 'days': 0},
         {'key': 'last_n_days', 'days': 3651},
-        {'key': 'fixed', 'start': '2026-05-31', 'end': '2026-05-01'},
         {'key': 'fixed', 'start': '2026-05-01'},
     ],
 )

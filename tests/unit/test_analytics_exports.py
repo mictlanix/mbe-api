@@ -8,6 +8,7 @@ import openpyxl
 import pytest
 
 from app.schemas.analytics import (
+    FLAG_KINDS,
     AnalyticsDetailRequest,
     AnalyticsFilter,
     DetailFlag,
@@ -115,3 +116,51 @@ def test_bulk_detail_is_lines_payments_or_purchases_over_days_without_filters() 
     assert not exports.is_bulk_detail(_detail(DetailKind.LINES, filters=narrowed))
     assert not exports.is_bulk_detail(_detail(DetailKind.PAYMENTS, flag=DetailFlag.COLLECTED))
     assert not exports.is_bulk_detail(one_day)
+
+
+def test_every_detail_kind_and_flag_has_a_spanish_title() -> None:
+    for kind in DetailKind:
+        assert exports.DETAIL_TITLES[(kind, None)]
+    for flag, kinds in FLAG_KINDS.items():
+        for kind in kinds:
+            assert (kind, flag) in exports.DETAIL_TITLES, (kind, flag)
+
+
+def test_only_overdue_receivables_and_stock_details_are_as_of_a_date() -> None:
+    def request(kind: DetailKind, flag: DetailFlag | None = None) -> AnalyticsDetailRequest:
+        may = {'start': date(2026, 5, 1), 'end': date(2026, 5, 31)}
+        return AnalyticsDetailRequest(kind=kind, flag=flag, **may)
+
+    assert exports.as_of(request(DetailKind.ORDERS, DetailFlag.OVERDUE)) is not None
+    assert exports.as_of(request(DetailKind.RECEIVABLES)) == date(2026, 5, 31)
+    assert exports.as_of(request(DetailKind.STOCK)) == date(2026, 5, 31)
+    dated = {kind for kind in DetailKind if exports.as_of(request(kind)) is not None}
+    assert dated == {DetailKind.RECEIVABLES, DetailKind.STOCK}
+
+
+async def test_coded_filter_values_none_and_cash_sessions_are_written_in_spanish() -> None:
+    """#403: no internal key reaches the cover; these dimensions need no lookup, so no database."""
+
+    def filters(dimension: DimensionKey, *values: str) -> AnalyticsFilter:
+        return AnalyticsFilter(dimension=dimension, values=list(values))
+
+    request = AnalyticsDetailRequest(
+        kind=DetailKind.MOVEMENTS, start=date(2026, 5, 1), end=date(2026, 5, 31),
+        filters=[
+            filters(DimensionKey.MOVEMENT_TYPE, '1', '5', '12'),
+            filters(DimensionKey.CASH_SESSION, '42', ''),
+            filters(DimensionKey.SALES_AGENT, ''),
+            filters(DimensionKey.AGING_BUCKET, 'current', '31-60'),
+            filters(DimensionKey.DUE_BUCKET, '31-60'),
+        ],
+    )  # fmt: skip
+
+    written = await exports._filter_names(None, request)  # type: ignore[arg-type]
+
+    assert written == (
+        'Tipo de movimiento: Pedido, Traspaso, Conteo físico; '
+        'Sesión de caja: Sesión 42, Sin valor; '
+        'Agente de ventas: Sin agente; '
+        'Rango de antigüedad: Al corriente, 31–60 días; '
+        'Rango de vencimiento: Vence en 31–60 días'
+    )

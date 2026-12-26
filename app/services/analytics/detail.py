@@ -283,9 +283,11 @@ def _discount(c, vat: VatTreatment) -> ColumnElement:  # noqa: ANN001
 async def execute(
     db: AsyncSession, request: AnalyticsDetailRequest, facility: int | None, *, everything: bool
 ) -> AnalyticsDetailResponse:
-    """A page of items (or every item, for an export) with the sums over all of them, each
-    salesperson named (#394): one employee query for the page or the file."""
+    """A page of items (or every item, for an export) with the sums over all of them and the
+    period's dates (#400), each salesperson named (#394): one employee query for the page or the
+    file."""
     response = await _execute(db, request, facility, everything=everything)
+    response.start, response.end = request.start, request.end
     unnamed = [
         i for i in response.items if i.salesperson is not None and i.salesperson_name is None
     ]

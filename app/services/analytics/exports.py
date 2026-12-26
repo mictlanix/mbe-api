@@ -35,7 +35,9 @@ from app.core.deps import CurrentUser
 from app.core.error_codes import ErrorCode
 from app.core.errors import DomainError, not_found
 from app.models.analytics import AnalyticsExport, AnalyticsView
+from app.models.commission import CommissionParticipation
 from app.models.core import Employee, Facility, Warehouse
+from app.models.supplier import Supplier
 from app.rendering import formatting
 from app.schemas import ListResponse
 from app.schemas.analytics import (
@@ -51,11 +53,13 @@ from app.schemas.analytics import (
     AnalyticsKardexResponse,
     AnalyticsQueryRequest,
     AnalyticsQueryResponse,
+    DetailFlag,
     DetailKind,
     DimensionKey,
     ExportFormat,
     ExportSource,
     ExportStatus,
+    Grain,
     MeasureKey,
 )
 from app.services import fk_expansion, print_contexts
@@ -451,6 +455,7 @@ def detail_table(
     cover: list[tuple[str, str]],
     kind: DetailKind,
     names: dict[str, dict[Any, str | None]],
+    title: str = 'Detalle',
 ) -> Table:
     """Spec 037's columns, each id followed by its name (`detail_names`, #394); a spec 038 kind
     adds its warehouse and its figures (a stock pair's value with the cost privilege only), as
@@ -492,7 +497,7 @@ def detail_table(
         for c in columns
     ]
     columns[0] = Column('document_id', 'Documento', 'text')
-    return Table('Detalle', columns, rows, totals, cover)
+    return Table(title, columns, rows, totals, cover)
 
 
 def kardex_table(
@@ -678,7 +683,9 @@ async def build_table(
     db: AsyncSession, checked: Checked, *, count_only: bool = False
 ) -> tuple[int, Any]:
     """`(rows, answer)`: the source run as its route runs it. `count_only` skips a detail's rows."""
-    cover = _cover(checked)
+    # A detail or kardex counted only builds no table, so it needs no cover.
+    counted = count_only and checked.source in (ExportSource.DETAIL, ExportSource.KARDEX)
+    cover = [] if counted else await _cover(db, checked)
     cost = Family.COST in checked.families
     match checked.source:
         case ExportSource.QUERY:
@@ -700,7 +707,10 @@ async def build_table(
             if count_only:
                 return result.total, None
             names = await detail_names(db, result.items)
-            return result.total, detail_table(result, cost, cover, checked.request.kind, names)
+            title = detail_title(checked.request)
+            return result.total, detail_table(
+                result, cost, cover, checked.request.kind, names, title
+            )
         case ExportSource.KARDEX:
             found = await kardex.read(db, checked.request, cost=cost, everything=not count_only)
             if count_only:
@@ -729,21 +739,178 @@ def _checked_user(checked: Checked) -> CurrentUser:
     )  # fmt: skip
 
 
-def _cover(checked: Checked) -> list[tuple[str, str]]:
+#: A detail export's title (#403): the mbe-ui screen's name for its kind, or for its alert when
+#: the flag is one (mbe-ui `analytics_detail_screen.dart` `_title`, `analytics_labels.dart`).
+DETAIL_TITLES: dict[tuple[DetailKind, DetailFlag | None], str] = {
+    (DetailKind.ORDERS, None): 'Pedidos',
+    (DetailKind.ORDERS, DetailFlag.OVERDUE): 'Pedidos a crédito vencidos',
+    (DetailKind.LINES, None): 'Partidas',
+    (DetailKind.LINES, DetailFlag.BELOW_COST): 'Partidas bajo costo',
+    (DetailKind.LINES, DetailFlag.WITHOUT_COST): 'Partidas sin costo',
+    (DetailKind.REFUNDS, None): 'Devoluciones',
+    (DetailKind.CREDIT_NOTES, None): 'Notas de crédito',
+    (DetailKind.PAYMENTS, None): 'Pagos',
+    (DetailKind.PAYMENTS, DetailFlag.COLLECTED): 'Pagos cobrados',
+    (DetailKind.PAYMENTS, DetailFlag.PAID_OUT): 'Reembolsos pagados',
+    (DetailKind.PAYMENTS, DetailFlag.STORE_CREDIT): 'Saldo a favor emitido',
+    (DetailKind.STOCK, None): 'Existencias',
+    (DetailKind.STOCK, DetailFlag.STOCK_OUT): 'Sin existencia',
+    (DetailKind.STOCK, DetailFlag.BELOW_REORDER): 'Bajo punto de reorden',
+    (DetailKind.STOCK, DetailFlag.DEAD): 'Inventario sin movimiento',
+    (DetailKind.STOCK, DetailFlag.SLOW): 'Inventario de lento movimiento',
+    (DetailKind.STOCK, DetailFlag.UNCOSTED): 'Inventario sin costo',
+    (DetailKind.MOVEMENTS, None): 'Movimientos',
+    (DetailKind.RECEIVABLES, None): 'Cartera abierta',
+    (DetailKind.RECEIVABLES, DetailFlag.OVERDUE): 'Cartera vencida',
+    (DetailKind.INVOICES, None): 'Documentos fiscales',
+    (DetailKind.UNINVOICED_LINES, None): 'Ventas sin facturar',
+    (DetailKind.PURCHASES, None): 'Partidas de compra',
+    (DetailKind.PURCHASES, DetailFlag.PRICE_CHANGE): 'Partidas de compra con cambio de precio',
+    (DetailKind.COMMISSION_LINES, None): 'Partidas de comisión',
+}
+#: The comparison as the mbe-ui selector names it.
+COMPARISON_NAMES = {
+    'previous_period': 'Periodo anterior',
+    'same_period_last_year': 'Mismo periodo del año pasado',
+}
+#: Each dimension's name, as the mbe-ui `analyticsDimension*` strings and the detail columns name
+#: it.
+DIMENSION_NAMES = {
+    DimensionKey.DATE: 'Fecha',
+    DimensionKey.WEEKDAY: 'Día de la semana',
+    DimensionKey.HOUR: 'Hora',
+    DimensionKey.FACILITY: 'Sucursal',
+    DimensionKey.POINT_OF_SALE: 'Punto de venta',
+    DimensionKey.SALESPERSON: 'Vendedor',
+    DimensionKey.CASH_SESSION: 'Sesión de caja',
+    DimensionKey.CUSTOMER: 'Cliente',
+    DimensionKey.CUSTOMER_TYPE: 'Tipo de cliente',
+    DimensionKey.PRODUCT: 'Producto',
+    DimensionKey.BRAND: 'Marca',
+    DimensionKey.MODEL: 'Modelo',
+    DimensionKey.LABEL: 'Etiqueta',
+    DimensionKey.PAYMENT_TERMS: 'Condición de pago',
+    DimensionKey.PAYMENT_METHOD: 'Forma de pago',
+    DimensionKey.WAREHOUSE: 'Almacén',
+    DimensionKey.MOVEMENT_TYPE: 'Tipo de movimiento',
+    DimensionKey.SUPPLIER: 'Proveedor',
+    DimensionKey.AGING_BUCKET: 'Rango de antigüedad',
+    DimensionKey.DUE_BUCKET: 'Rango de vencimiento',
+    DimensionKey.SALES_AGENT: 'Agente de ventas',
+    DimensionKey.COMMISSION_PARTICIPATION: 'Participación en comisión',
+    DimensionKey.COMMISSION_STATUS: 'Estado de la comisión',
+    DimensionKey.ISSUER: 'Emisor',
+    DimensionKey.DOCUMENT_STATUS: 'Estado del documento',
+    DimensionKey.DOCUMENT_TYPE: 'Tipo de documento',
+}
+#: The coded filter values in Spanish, per dimension: the buckets and movement types as mbe-ui
+#: names them (`agingBucketLabel`, `dueBucketLabel`, `kardexSourceLabel`); an issuer's RFC is
+#: written as given.
+VALUE_NAMES: dict[DimensionKey, dict[Any, str]] = {
+    DimensionKey.CUSTOMER_TYPE: {'credit': 'Crédito', 'cash': 'Contado'},
+    DimensionKey.PAYMENT_TERMS: {'immediate': 'Contado', 'credit': 'Crédito'},
+    DimensionKey.AGING_BUCKET: {
+        'current': 'Al corriente', '1-30': '1–30 días', '31-60': '31–60 días',
+        '61-90': '61–90 días', '90+': 'Más de 90 días',
+    },
+    DimensionKey.DUE_BUCKET: {
+        'overdue': 'Vencido', '1-7': 'Vence en 1–7 días', '8-30': 'Vence en 8–30 días',
+        '31-60': 'Vence en 31–60 días', '60+': 'Vence en más de 60 días',
+    },
+    DimensionKey.COMMISSION_STATUS: {'provisional': 'Provisional', 'closed': 'Cerrada'},
+    DimensionKey.DOCUMENT_STATUS: {
+        'stamped': 'Timbrado', 'cancelled': 'Cancelado', 'pending': 'Pendiente',
+    },
+    DimensionKey.DOCUMENT_TYPE: {
+        'invoice': 'Factura', 'credit_note': 'Nota de crédito',
+        'payment_receipt': 'Recibo de pago',
+    },
+    DimensionKey.MOVEMENT_TYPE: {
+        1: 'Pedido', 2: 'Devolución', 3: 'Salida de almacén', 4: 'Entrada de almacén',
+        5: 'Traspaso', 6: 'Orden de compra', 7: 'Devolución a proveedor',
+        8: 'Ajuste (sistema anterior)', 9: 'Conversión de producto',
+        10: 'Itinerario de reparto', 12: 'Conteo físico', 13: 'Entrega en mostrador',
+    },
+}  # fmt: skip
+#: The "none" value as mbe-ui shows it: "Sin agente" for an agent, else "Sin valor".
+NO_AGENT = {DimensionKey.SALES_AGENT, DimensionKey.SALESPERSON}
+
+
+def detail_title(request: AnalyticsDetailRequest) -> str:
+    return DETAIL_TITLES.get((request.kind, request.flag), DETAIL_TITLES[(request.kind, None)])
+
+
+def as_of(request: Any) -> date | None:
+    """The day a detail that ignores the period lists (#403): overdue orders today, receivables
+    and stock at the day `detail` reads them; None for every other list."""
+    if not isinstance(request, AnalyticsDetailRequest):
+        return None
+    if request.kind is DetailKind.RECEIVABLES:
+        return detail.receivable_day(request)
+    if request.flag is DetailFlag.OVERDUE:
+        return local_now().date()
+    if request.kind is DetailKind.STOCK:
+        return detail.stock_moment(request)
+    return None
+
+
+#: The entity dimensions the engine's labels leave as ids, named here from their own rows.
+OWN_NAMES = {
+    DimensionKey.WAREHOUSE: (Warehouse, Warehouse.warehouse_id),
+    DimensionKey.SUPPLIER: (Supplier, Supplier.supplier_id),
+    DimensionKey.COMMISSION_PARTICIPATION: (
+        CommissionParticipation,
+        CommissionParticipation.commission_participation_id,
+    ),
+}
+
+
+async def _filter_names(db: AsyncSession, request: Any) -> str:
+    """Each filter as "<dimension>: <values>", the values named as the query rows label them
+    (`engine.resolve_labels`), coded values and "none" in Spanish as mbe-ui shows them, brand and
+    model as given."""
+    grain = getattr(request, 'grain', Grain.DAY)
+    written = []
+    for item in getattr(request, 'filters', []):
+        dimension = item.dimension
+        values = [engine.parse_value(dimension, v) for v in item.values]
+        looked_up = await engine.resolve_labels(db, [dimension], [(v,) for v in values])
+        if dimension in OWN_NAMES:
+            rows = await fk_expansion.batch_fetch(db, *OWN_NAMES[dimension], values)
+            looked_up |= {(dimension, k): row.name for k, row in rows.items()}
+
+        def name(value: Any, given: str) -> str:
+            if value is None:
+                return 'Sin agente' if dimension in NO_AGENT else 'Sin valor'
+            if dimension in (DimensionKey.BRAND, DimensionKey.MODEL):
+                return given
+            if dimension in VALUE_NAMES:
+                return VALUE_NAMES[dimension].get(value, given)
+            if dimension is DimensionKey.WEEKDAY:
+                return dict(WEEKDAYS).get(value, given)
+            if dimension is DimensionKey.PAYMENT_METHOD:
+                return formatting.method_name(value)
+            if dimension is DimensionKey.CASH_SESSION:
+                return f'Sesión {value}'
+            return engine.key_label(dimension, value, grain, looked_up, None)
+
+        names = [name(v, given) for v, given in zip(values, item.values, strict=True)]
+        written.append(f'{DIMENSION_NAMES[dimension]}: {", ".join(names)}')
+    return '; '.join(written) or 'Ninguno'
+
+
+async def _cover(db: AsyncSession, checked: Checked) -> list[tuple[str, str]]:
     request = checked.request
+    day = as_of(request)
+    period = f'{request.start.isoformat()} a {request.end.isoformat()}'
+    facility = await db.get(Facility, checked.facility) if checked.facility is not None else None
     lines = [
-        ('Periodo', f'{request.start.isoformat()} a {request.end.isoformat()}'),
-        ('Sucursal', 'Todas' if checked.facility is None else str(checked.facility)),
+        ('Periodo', period if day is None else f'Al {day.isoformat()}'),
+        ('Sucursal', 'Todas' if facility is None else facility.name),
     ]
     comparison = getattr(request, 'comparison', None)
-    lines.append(('Comparación', comparison.value if comparison else 'Ninguna'))
-    filters = getattr(request, 'filters', [])
-    lines.append(
-        (
-            'Filtros',
-            '; '.join(f'{f.dimension.value} = {", ".join(f.values)}' for f in filters) or 'Ninguno',
-        )
-    )
+    lines.append(('Comparación', COMPARISON_NAMES.get(comparison or '', 'Ninguna')))
+    lines.append(('Filtros', await _filter_names(db, request)))
     vat = getattr(request, 'vat', None)
     lines.append(('IVA', 'Incluido' if vat is not None and vat.value == 'included' else 'Sin IVA'))
     lines.append(('Generado', local_now().isoformat(sep=' ', timespec='minutes')))
@@ -827,7 +994,7 @@ async def render_pdf(db: AsyncSession, checked: Checked, answer: Any) -> bytes:
     context = {
         'header': header,
         'title': title,
-        'cover': _cover(checked),
+        'cover': await _cover(db, checked),
         'table': table,
         'landscape': table is None or len(table.columns) > LANDSCAPE_COLUMNS,
         'kpis': kpis,

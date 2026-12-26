@@ -78,6 +78,7 @@ AnalyticsQueryRequest:
   sort: str | None         # a requested measure or dimension key; "-" prefix = descending
   top: int | None          # 1-100; the rest folds into others
   stock_options: StockOptions | None  # spec 038: inventory windows and targets
+  fill_dates: bool         # false (default); true with a date dimension: a row for every bucket of the period (#402)
 
 AnalyticsFilter:
   dimension: DimensionKey
@@ -89,6 +90,8 @@ AnalyticsQueryResponse:
   rows: [AnalyticsRow, ...]
   others: AnalyticsRow | None
   totals: AnalyticsRow
+  comparison_start: date | None       # the comparison period read; null without a comparison (#401)
+  comparison_end: date | None
   overlapping: bool                   # true when grouped by label: a product with two labels counts in both rows
 
 AnalyticsRow:
@@ -113,7 +116,12 @@ AnalyticsKey:
 - Ratios on every row and on the totals are computed from their parts.
 - Without `sort`, rows are ordered by the first dimension; a date dimension sorts ascending.
 - With `top`, the sort defaults to the first measure descending.
-- With a date dimension and a comparison, rows align by position: day n of the period against day n of the comparison.
+- With a date dimension and a comparison, rows align by position: bucket n of the period (day, week or month at the grain) against bucket n of the comparison. When the comparison has fewer buckets (March against February), the period's extra buckets have a null comparison, and so null `change` and `change_pct`; when it has more (February against January), its extra buckets are left out of the rows, so the rows' comparison adds up to `totals.comparison` only for periods with as many buckets (#402).
+- **Every bucket (#402):** with `fill_dates` and a date dimension, every bucket of the period is a row, one with no activity with 0 for additive measures and null for ratios (`margin_pct`, `average_ticket`), each with its comparison. With other dimensions, every bucket is filled for each combination of their values found in the period or the comparison. A `date` filter keeps only its buckets. Without `fill_dates`, only buckets with a value in the period are rows.
+- **Comparison period (#401):** `comparison_start` and `comparison_end` give the dates read.
+  - `previous_period`, for a period starting on the 1st of a month: shifted back by the number of calendar months it spans. Whole months (ending on a month's last day) compare with as many whole months just before: 2026-11 → 2026-10, 2025-03 → 2025-02-01..2025-02-28, 2028-03 → 2028-02-01..2028-02-29, a quarter → the quarter before, 2026 → 2025, 2026-01-01..2026-02-28 → 2025-11-01..2025-12-31. Month or year to date compares with the same days of those months, its end clamped to the month's last day: 2026-12-01..2026-12-24 → 2026-11-01..2026-11-24, 2026-03-01..2026-03-30 → 2026-02-01..2026-02-28, and year to date 2026-01-01..2026-12-24 (12 months) → 2025-01-01..2025-12-24, the same as `same_period_last_year`.
+  - `previous_period`, any other period: the same number of days just before it (2026-11-10..2026-11-20 → 2026-10-30..2026-11-09). A single day is always compared with the day before, the 1st of a month included (2026-12-01 → 2026-11-30), so the dashboard's `collected_today` is against yesterday every day.
+  - `same_period_last_year`: the same dates a year earlier, February 29 → 28; whole months end on that month's last day (2029-02 → 2028-02-01..2028-02-29).
 
 ## Dashboard
 
@@ -165,7 +173,8 @@ AnalyticsAlert:
 **Tiles:**
 - Sparklines use day grain up to 62 days, week up to 1 year, then month.
 - **VAT**: the dashboard has no `vat` parameter. Every tile and alert is without VAT (`vat=excluded`, FR-003), except average ticket, which is with VAT (FR-004). Each `drill` and each alert's `detail` sets `vat` explicitly to its tile's treatment, so following it gives the same number.
-- `sales_over_time` charts net sales and gross margin with the comparison line.
+- `sales_over_time` charts net sales and gross margin with the comparison line. It has every bucket of the period at the sparklines' grain (`fill_dates`, #402), so with periods of equal length its rows' comparison adds up to `totals.comparison`.
+- `comparison_start` and `comparison_end` are the comparison period read, by the query's rule (#401).
 - `heatmap` is `orders` by weekday × hour.
 - Each alert's `amount` equals `sums.amount` of its `detail`: the sum of balances for `overdue_credit_orders`, the sum of the lines' sales amounts without VAT for `lines_below_cost` and `lines_without_cost`, and the sum of refunds for `refund_rate`.
 - `refund_rate` appears once per facility where it fires. Its `count` and `amount` are that facility's refunds in the period, and its `detail` is `kind=refunds` filtered by that facility.
@@ -196,6 +205,8 @@ AnalyticsDetailResponse:
   items: [AnalyticsDetailItem, ...]
   total: int
   sums: dict               # amount, quantity, discount, cost and margin (the last two when visible) over every page: they equal the aggregate
+  start: date              # #400: the period run, the request's or the one a saved view resolved to
+  end: date
 
 AnalyticsDetailItem:
   kind: DetailKind
@@ -295,7 +306,7 @@ Amended 2026-11-29 (#364): every export answers `202` with `AnalyticsExportRespo
 **PDF** caps at 2,000 table rows. A larger one is refused with `analytics.pdf_too_large`.
 
 **File layout:**
-- **XLSX:** sheet "Resumen" holds the title, period, comparison, facility, filters written out, VAT treatment, `as_of`, and the generator's user and name. Sheet "Datos" holds the dimension columns then the measure columns, a frozen header row, an autofilter, typed cells (dates as dates; money as `#,##0.00`; ratios as `0.0%`), and a bold totals row.
+- **XLSX:** sheet "Resumen" holds the title, period, comparison, facility, filters written out, VAT treatment, `as_of`, and the generator's user and name. Every line is in Spanish with names, never ids or keys (#403): a detail is titled with its list's name as mbe-ui shows it, by kind and flag (`orders` + `overdue` is "Pedidos a crédito vencidos", `stock` + `dead` "Inventario sin movimiento", a kind alone its own name such as "Partidas"), a query "Consulta", a kardex "Kardex", a customer "Cliente <name>" and the dashboard "Tablero"; Periodo is `<start> a <end>`, except for the lists that ignore the period, written "Al <date>": `orders` with `overdue` (today), `receivables` (the day they are read at, R8) and `stock` (the end of the period, or today); Sucursal is the facility's name, "Todas" for every facility; Comparación is "Periodo anterior", "Mismo periodo del año pasado" or "Ninguna"; Filtros is each filter as `<dimension>: <values>`, the dimension as mbe-ui names it and the values by name as the query rows label them, with coded values, movement types, buckets and "none" in Spanish as mbe-ui shows them ("Crédito", "Traspaso", "Al corriente", "Sin valor") and a cash session as "Sesión <id>", or "Ninguno". The PDF writes the same lines under its title. Sheet "Datos" holds the dimension columns then the measure columns, a frozen header row, an autofilter, typed cells (dates as dates; money as `#,##0.00`; ratios as `0.0%`), and a bold totals row.
 - **CSV:** UTF-8 with a BOM, comma separated, ISO dates, dot decimals, raw ratios (0.253). The header row uses the measure and dimension keys, with a final `TOTAL` row.
 - **PDF:**
   - company header, the filters, then the KPIs (dashboard) or the table (query and detail);

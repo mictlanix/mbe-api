@@ -234,7 +234,7 @@ async def build(
         if cost:
             over_time += [MeasureKey.GROSS_MARGIN, MeasureKey.MARGIN_PCT, MeasureKey.COST_COVERAGE]
         net = [MeasureKey.NET_SALES]
-        plan('sales_over_time', 'line', over_time, DimensionKey.DATE, grain=grain)
+        plan('sales_over_time', 'line', over_time, DimensionKey.DATE, grain=grain, fill_dates=True)
         plan('sales_by_facility', 'bar', net, DimensionKey.FACILITY)
         plan('sales_by_label', 'bar', net, DimensionKey.LABEL, top=TOP)
         plan('sales_by_brand', 'bar', net, DimensionKey.BRAND, top=TOP)

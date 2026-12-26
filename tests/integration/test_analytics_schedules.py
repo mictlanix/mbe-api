@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import CurrentUser, get_current_user
@@ -337,3 +337,174 @@ async def test_the_send_history_is_newest_first_and_paged(
     assert item['sent_to'] == ['ana']
     assert item['dropped'] == ['beto']
     assert item['size'] == 100 and item['row_count'] == 2
+
+
+# ── The list names the view, owner and last send (#400) ───────────────────────
+
+
+async def test_each_schedule_names_its_view_owner_and_last_send(
+    client: AsyncClient, db: AsyncSession, users: None
+) -> None:
+    first = await _create(client, _schedule(await _view(client)))
+    second = await _create(client, _schedule(await _view(client, 'Otra')))
+    for outcome, code, started in ((1, None, NOW), (2, 'email.send_failed', NOW + timedelta(1))):
+        db.add(
+            AnalyticsSend(
+                analytics_schedule=first['analytics_schedule_id'], occurrence=started,
+                started_at=started, finished_at=started, outcome=outcome, code=code,
+                recipients='{"sent_to": [], "dropped": []}', format=0,
+            )
+        )  # fmt: skip
+    await db.commit()
+
+    listed = {s['analytics_schedule_id']: s for s in (await client.get(SCHEDULES)).json()}
+
+    assert first['last_send'] is None
+    one = listed[first['analytics_schedule_id']]
+    assert (one['view_name'], one['owner'], one['owner_name']) == ('Ventas', 'tester', 'Ana Ruiz')
+    assert one['last_send'] == {
+        'occurrence': '2026-06-02T10:00:00',
+        'outcome': 'failed',
+        'code': 'email.send_failed',
+    }
+    assert listed[second['analytics_schedule_id']]['view_name'] == 'Otra'
+    assert listed[second['analytics_schedule_id']]['last_send'] is None
+    assert (await client.get(f'{SCHEDULES}/{first["analytics_schedule_id"]}')).json() == one
+
+
+# ── Choosing recipients (#400) ────────────────────────────────────────────────
+
+RECIPIENTS = f'{URL}/recipients'
+
+
+@pytest.fixture
+async def carla(db: AsyncSession, users: None) -> None:
+    """`carla`, active, with the sales reports and the cost privilege."""
+    db.add(
+        User(
+            user_id='carla', password='x', email='carla@example.com', employee_id=1,
+            administrator=False, status=EntityStatus.ACTIVE, session_version=1,
+        )
+    )  # fmt: skip
+    await db.flush()
+    for system_object in (SystemObject.SALES_BY_CUSTOMER, SystemObject.GROSS_PROFITS_BY_CUSTOMER):
+        db.add(
+            AccessPrivilege(
+                user_id='carla', system_object=int(system_object), privileges=AccessRight.READ
+            )
+        )
+    await db.commit()
+
+
+def _ids(response) -> list[str]:  # noqa: ANN001
+    assert response.status_code == 200, response.text
+    return [item['user_id'] for item in response.json()['items']]
+
+
+async def test_a_non_administrator_lists_active_users_by_id_and_name(
+    client: AsyncClient, carla: None
+) -> None:
+    _as(ANA)
+
+    everyone = await client.get(RECIPIENTS)
+    page = await client.get(RECIPIENTS, params={'skip': 1, 'limit': 1})
+
+    assert everyone.json() == {
+        'items': [{'user_id': u, 'name': 'Ana Ruiz'} for u in ('ana', 'carla', 'tester')],
+        'total': 3,
+    }  # beto is inactive
+    assert page.json() == {'items': [{'user_id': 'carla', 'name': 'Ana Ruiz'}], 'total': 3}
+    assert _ids(await client.get(RECIPIENTS, params={'search': 'arl'})) == ['carla']
+    assert _ids(await client.get(RECIPIENTS, params={'search': 'ana ruiz'})) == [
+        'ana', 'carla', 'tester'
+    ]  # fmt: skip
+    assert _ids(await client.get(RECIPIENTS, params={'search': 'nobody'})) == []
+
+
+async def test_the_lookup_needs_an_analytics_family(client: AsyncClient, db: AsyncSession) -> None:
+    db.add(
+        User(
+            user_id='dora', password='x', email='dora@example.com', employee_id=1,
+            administrator=False, status=EntityStatus.ACTIVE, session_version=1,
+        )
+    )  # fmt: skip
+    await db.commit()
+    _as(
+        CurrentUser(
+            user_id='dora', session_version=1, administrator=False, facility_id=1, employee_id=1
+        )
+    )
+
+    assert_problem(await client.get(RECIPIENTS), 403, 'auth.forbidden')
+
+
+async def test_a_view_narrows_it_to_the_users_who_may_receive_it(
+    client: AsyncClient, carla: None
+) -> None:
+    sales = await _view(client)
+    margin = await _view(client, 'Margen', measures=('net_sales', 'gross_margin'))
+    stock = await _view(client, 'Existencias', measures=('on_hand',))
+
+    assert _ids(await client.get(RECIPIENTS, params={'view': sales})) == ['ana', 'carla', 'tester']
+    # ana lacks cost; carla holds it.
+    assert _ids(await client.get(RECIPIENTS, params={'view': margin})) == ['carla', 'tester']
+    narrowed = await client.get(RECIPIENTS, params={'view': margin, 'search': 'e', 'limit': 1})
+    assert narrowed.json()['total'] == 1  # tester
+    assert _ids(await client.get(RECIPIENTS, params={'view': stock})) == ['tester']
+    # Each one the lookup offers saves.
+    await _create(client, _schedule(margin, recipients=['carla', 'tester']))
+
+
+async def test_a_view_the_caller_cannot_open_is_not_found(client: AsyncClient, users: None) -> None:
+    view = await _view(client)
+    _as(ANA)
+
+    assert_problem(await client.get(RECIPIENTS, params={'view': view}), 404, 'resource.not_found')
+
+
+async def _selects(db: AsyncSession, client: AsyncClient, url: str, **params: object) -> int:
+    count = 0
+
+    def _record(_conn, _cursor, statement, _params, _context, _many) -> None:  # noqa: ANN001
+        nonlocal count
+        count += statement.lstrip().upper().startswith('SELECT')
+
+    engine = db.get_bind()
+    event.listen(engine, 'before_cursor_execute', _record)
+    try:
+        assert (await client.get(url, params=params)).status_code == 200
+    finally:
+        event.remove(engine, 'before_cursor_execute', _record)
+    return count
+
+
+async def test_the_lookup_and_the_list_cost_the_same_queries_for_more_users(
+    client: AsyncClient, db: AsyncSession, carla: None
+) -> None:
+    margin = await _view(client, 'Margen', measures=('net_sales', 'gross_margin'))
+    await _create(client, _schedule(margin, recipients=['carla']))
+    lookup = await _selects(db, client, RECIPIENTS, view=margin)
+    listed = await _selects(db, client, SCHEDULES)
+
+    for n in range(5):
+        db.add(
+            User(
+                user_id=f'u{n}', password='x', email=f'u{n}@example.com', employee_id=1,
+                administrator=False, status=EntityStatus.ACTIVE, session_version=1,
+            )
+        )  # fmt: skip
+        for system_object in (
+            SystemObject.SALES_BY_CUSTOMER,
+            SystemObject.GROSS_PROFITS_BY_CUSTOMER,
+        ):
+            db.add(
+                AccessPrivilege(
+                    user_id=f'u{n}', system_object=int(system_object), privileges=AccessRight.READ
+                )
+            )
+    await db.commit()
+    await _create(client, _schedule(await _view(client, 'Otra'), recipients=['u1']))
+
+    assert len(_ids(await client.get(RECIPIENTS, params={'view': margin}))) == 7
+    assert await _selects(db, client, RECIPIENTS, view=margin) == lookup
+    assert await _selects(db, client, SCHEDULES) == listed

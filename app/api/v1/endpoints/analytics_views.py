@@ -19,6 +19,7 @@ from app.schemas.analytics import (
     AnalyticsDashboardResponse,
     AnalyticsDetailResponse,
     AnalyticsQueryResponse,
+    AnalyticsRecipient,
     AnalyticsScheduleCreate,
     AnalyticsScheduleResponse,
     AnalyticsScheduleUpdate,
@@ -129,6 +130,25 @@ async def run_view(
 
 
 # ── Schedules ─────────────────────────────────────────────────────────────────
+
+
+@router.get('/recipients', response_model=ListResponse[AnalyticsRecipient])
+async def list_recipients(
+    search: str | None = Query(default=None, description='Part of the user id or employee name.'),
+    view: int | None = Query(
+        default=None,
+        description='A view the caller can open: only the users who may receive it, as '
+        '`analytics.recipient_ineligible` decides (its families, and cost for a sensitive '
+        'measure).',
+    ),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(20, ge=1, le=100),
+    current: CurrentUser = Depends(analytics._any_family),
+    db: AsyncSession = Depends(get_db),
+) -> ListResponse[AnalyticsRecipient]:
+    """Active users, id and name only, by user id, for choosing whom to share a view with or send
+    it to (#400). Open to any holder of an analytics family."""
+    return await schedules.recipients_lookup(db, current, search, view, skip, limit)
 
 
 @router.get('/schedules', response_model=list[AnalyticsScheduleResponse])
