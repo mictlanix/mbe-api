@@ -58,6 +58,7 @@ Per-line amounts, as in `totals.line_amounts`:
 - **subtotal** = gross ÷ (1 + tax_rate) if the price includes tax, else gross;
 - **tax** = gross − subtotal if the price includes tax, else gross × tax_rate;
 - **discount** = qty × price × discount_rate, on the same VAT basis;
+- an exempt line's tax_rate is stored as −1 (legacy): every rule above reads it, and any rate below 0, as 0, so it has no VAT and the subtotal is the gross (#399, as `cfdi_invoice.line_amounts`);
 - **cost without VAT** = qty × cost: the snapshot is recorded without VAT (R4, corrected 2026-11-05). **Below cost** compares the unit price after discount and without VAT with the cost.
 
 Refund lines use `discount` (an amount), not `discount_rate`; their gross follows the refund line rule in `customer_refund_service`.
