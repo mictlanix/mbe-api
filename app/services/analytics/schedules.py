@@ -20,7 +20,7 @@ from typing import Any
 
 import anyio
 from fastapi.exceptions import RequestValidationError
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.clock import local_now
@@ -35,10 +35,13 @@ from app.models.analytics import (
     AnalyticsSend,
     AnalyticsView,
 )
+from app.models.core import Employee
 from app.models.user import User
 from app.schemas import ListResponse
 from app.schemas.analytics import (
     AnalyticsExportRequest,
+    AnalyticsLastSend,
+    AnalyticsRecipient,
     AnalyticsScheduleCreate,
     AnalyticsScheduleResponse,
     AnalyticsScheduleUpdate,
@@ -49,7 +52,7 @@ from app.schemas.analytics import (
     SendOutcome,
     timing_problem,
 )
-from app.services import mail
+from app.services import fk_expansion, mail
 from app.services.analytics import detail, engine, exports, views
 from app.services.analytics.catalog import MEASURE_FAMILIES, MEASURES, Family
 
@@ -136,16 +139,17 @@ async def ineligible(
         user.user_id: user
         for user in (await db.execute(select(User).where(User.user_id.in_(users)))).scalars()
     }
+    for user_id in users:
+        if user_id not in found:
+            raise not_found(User, user_id)
+    active = [_as_user(user, None) for user in found.values() if user.status == EntityStatus.ACTIVE]
+    held = await engine.families_of(db, active)
     refused: dict[str, str] = {}
     for user_id in users:
-        user = found.get(user_id)
-        if user is None:
-            raise not_found(User, user_id)
-        if user.status != EntityStatus.ACTIVE:
+        if user_id not in held:
             refused[user_id] = needed[0].value
             continue
-        held = await engine.families(db, _as_user(user, None))
-        missing = next((family for family in needed if family not in held), None)
+        missing = next((family for family in needed if family not in held[user_id]), None)
         if missing is not None:
             refused[user_id] = missing.value
     return refused
@@ -171,7 +175,7 @@ async def rebuild_owner(db: AsyncSession, user_id: str) -> CurrentUser:
 
 def _export_request(view: AnalyticsView, format_: ExportFormat, today: date) -> Any:
     kind = views.kind_of(view)
-    request = views.request_of(kind, json.loads(view.definition), views.period_of(view), today)
+    request = views.request_of(kind, views.stored(view)[0], views.period_of(view), today)
     return AnalyticsExportRequest(format=format_, **{kind.value: request})
 
 
@@ -193,6 +197,46 @@ async def _check(
             f'{user} may not receive this report: they lack {family}',
             {'user': user, 'family': family},
         )
+
+
+async def recipients_lookup(
+    db: AsyncSession,
+    current: CurrentUser,
+    search: str | None,
+    view: int | None,
+    skip: int,
+    limit: int,
+) -> ListResponse[AnalyticsRecipient]:
+    """Active users by id, for the share and recipient pickers (#400), searched by user id or
+    employee name. With `view` (one the caller can open), only those who may receive it: the
+    rule `analytics.recipient_ineligible` enforces, with the view's export checked as its owner."""
+    query = (
+        select(User.user_id, Employee)
+        .outerjoin(Employee, Employee.employee_id == User.employee_id)
+        .where(User.status == EntityStatus.ACTIVE)
+        .order_by(User.user_id)
+    )
+    if search:
+        pattern = f'%{search}%'
+        name = Employee.first_name + ' ' + Employee.last_name
+        query = query.where(or_(User.user_id.ilike(pattern), name.ilike(pattern)))
+    if view is None:
+        total = (await db.execute(select(func.count()).select_from(query.subquery()))).scalar_one()
+        page = (await db.execute(query.offset(skip).limit(limit))).all()
+    else:
+        row = await views.get(db, view, current)
+        owner = current if row.user == current.user_id else await rebuild_owner(db, row.user)
+        request = _export_request(row, ExportFormat.PDF, views.local_today())
+        needed = reads(await exports.check(db, request, owner))
+        found = (await db.execute(query)).all()
+        refused = await ineligible(db, [user_id for user_id, _ in found], needed)
+        eligible = [item for item in found if item[0] not in refused]
+        total, page = len(eligible), eligible[skip : skip + limit]
+    items = [
+        AnalyticsRecipient(user_id=user_id, name=fk_expansion.employee_name(employee))
+        for user_id, employee in page
+    ]
+    return ListResponse(items=items, total=total)
 
 
 # ── Schedules ─────────────────────────────────────────────────────────────────
@@ -224,10 +268,56 @@ async def _set_recipients(db: AsyncSession, schedule: int, users: list[str]) -> 
     db.add_all(table(analytics_schedule=schedule, user=user) for user in users)
 
 
-def response_of(row: AnalyticsSchedule, recipients: list[str]) -> AnalyticsScheduleResponse:
+async def _about(
+    db: AsyncSession, rows: Sequence[AnalyticsSchedule]
+) -> dict[int, tuple[AnalyticsView, str | None, AnalyticsLastSend | None]]:
+    """Each schedule's view, its owner's name and its latest send (#400), in two queries."""
+    if not rows:
+        return {}
+    query = (
+        select(AnalyticsView, Employee)
+        .join(User, User.user_id == AnalyticsView.user)
+        .outerjoin(Employee, Employee.employee_id == User.employee_id)
+        .where(AnalyticsView.analytics_view_id.in_({row.analytics_view for row in rows}))
+    )
+    found = {view.analytics_view_id: (view, employee) for view, employee in await db.execute(query)}
+    ids = [row.analytics_schedule_id for row in rows]
+    latest = (
+        select(func.max(AnalyticsSend.analytics_send_id))
+        .where(AnalyticsSend.analytics_schedule.in_(ids))
+        .group_by(AnalyticsSend.analytics_schedule)
+    )
+    now = local_now()
+    query = select(AnalyticsSend).where(AnalyticsSend.analytics_send_id.in_(latest))
+    sends = {
+        send.analytics_schedule: send_response(send, now)
+        for send in (await db.execute(query)).scalars()
+    }
+    about = {}
+    for row in rows:
+        view, employee = found[row.analytics_view]
+        send = sends.get(row.analytics_schedule_id)
+        last = (
+            AnalyticsLastSend(occurrence=send.occurrence, outcome=send.outcome, code=send.code)
+            if send is not None
+            else None
+        )
+        about[row.analytics_schedule_id] = (view, fk_expansion.employee_name(employee), last)
+    return about
+
+
+def response_of(
+    row: AnalyticsSchedule,
+    recipients: list[str],
+    about: tuple[AnalyticsView, str | None, AnalyticsLastSend | None],
+) -> AnalyticsScheduleResponse:
+    view, owner_name, last_send = about
     return AnalyticsScheduleResponse(
         analytics_schedule_id=row.analytics_schedule_id,
         analytics_view=row.analytics_view,
+        view_name=view.name,
+        owner=view.user,
+        owner_name=owner_name,
         cadence=CADENCES[row.cadence],
         weekdays=_weekdays(row.weekdays),
         month_day=row.month_day,
@@ -237,12 +327,14 @@ def response_of(row: AnalyticsSchedule, recipients: list[str]) -> AnalyticsSched
         recipients=recipients,
         enabled=row.enabled,
         next_run_time=row.next_run_time,
+        last_send=last_send,
     )
 
 
 async def respond(db: AsyncSession, row: AnalyticsSchedule) -> AnalyticsScheduleResponse:
     found = await _recipients(db, [row.analytics_schedule_id])
-    return response_of(row, found[row.analytics_schedule_id])
+    about = await _about(db, [row])
+    return response_of(row, found[row.analytics_schedule_id], about[row.analytics_schedule_id])
 
 
 async def list_schedules(db: AsyncSession, current: CurrentUser) -> list[AnalyticsScheduleResponse]:
@@ -254,7 +346,11 @@ async def list_schedules(db: AsyncSession, current: CurrentUser) -> list[Analyti
         ).where(AnalyticsView.user == current.user_id)
     rows = (await db.execute(query)).scalars().all()
     found = await _recipients(db, [row.analytics_schedule_id for row in rows])
-    return [response_of(row, found[row.analytics_schedule_id]) for row in rows]
+    about = await _about(db, rows)
+    return [
+        response_of(row, found[row.analytics_schedule_id], about[row.analytics_schedule_id])
+        for row in rows
+    ]
 
 
 async def get(
@@ -470,6 +566,8 @@ async def _deliver(
     users = (await _recipients(db, [schedule.analytics_schedule_id]))[
         schedule.analytics_schedule_id
     ]
+    if not users:  # no recipients: the owner receives it, and qualifies as they built it (#400)
+        users = [owner.user_id]
     dropped = await ineligible(db, users, reads(checked))
     sent_to = [user for user in users if user not in dropped]
     row.recipients = _recipients_json(sent_to, dropped)
@@ -493,9 +591,12 @@ async def _deliver(
     if mailer is None:
         return SendOutcome.SKIPPED, ErrorCode.EMAIL_NOT_CONFIGURED
     query = select(User.email).where(User.user_id.in_(sent_to)).order_by(User.user_id)
+    to = [email for email in (await db.execute(query)).scalars() if email and email.strip()]
+    if not to:  # an owner sent it alone, without a usable email
+        return SendOutcome.SKIPPED, ErrorCode.EMAIL_NO_RECIPIENTS
     start, end = checked.request.start, checked.request.end
     message = mail.Message(
-        to=list((await db.execute(query)).scalars()),
+        to=to,
         subject=schedule.subject,
         body=f'{view.name}, del {start} al {end}. Datos al {now:%Y-%m-%d %H:%M}.',
         attachments=(

@@ -620,6 +620,12 @@ class AnalyticsDetailResponse(BaseModel):
         description='amount, quantity, discount, and cost and margin for holders of the cost '
         'privilege, over every page: they equal the aggregate.'
     )
+    start: date | None = Field(
+        default=None,
+        description="The period's dates as run: the request's, or those a saved view's period "
+        'resolved to (#400). Always present in the route and view answers.',
+    )
+    end: date | None = None
 
 
 # ── Dashboard ─────────────────────────────────────────────────────────────────
@@ -864,7 +870,10 @@ class AnalyticsPeriod(BaseModel):
         default=None, ge=1, le=MAX_PERIOD_DAYS, description='last_n_days only: 1-3,650.'
     )
     start: date | None = Field(default=None, description='fixed only.')
-    end: date | None = Field(default=None, description='fixed only; not before start.')
+    end: date | None = Field(
+        default=None,
+        description='fixed only; not before start (`analytics.period_invalid` otherwise).',
+    )
 
     @model_validator(mode='after')
     def _fits_the_key(self) -> 'AnalyticsPeriod':
@@ -880,8 +889,6 @@ class AnalyticsPeriod(BaseModel):
             raise PydanticCustomError(
                 'analytics_period', 'start and end go with fixed, and only with it'
             )
-        if fixed and self.start > self.end:
-            raise PydanticCustomError('analytics_period', 'The start must not follow the end')
         return self
 
 
@@ -894,6 +901,11 @@ class AnalyticsViewCreate(BaseModel):
     )
     period: AnalyticsPeriod
     shared_with: list[str] = Field(default=[], description='Active user ids.')
+    presentation: dict[str, Any] | None = Field(
+        default=None,
+        description="The client's own display settings (chart or table, and so on): stored and "
+        'returned as given, never read by the server.',
+    )
 
 
 class AnalyticsViewUpdate(BaseModel):
@@ -901,6 +913,9 @@ class AnalyticsViewUpdate(BaseModel):
     definition: dict[str, Any] | None = None
     period: AnalyticsPeriod | None = None
     shared_with: list[str] | None = Field(default=None, description='Replaces the list.')
+    presentation: dict[str, Any] | None = Field(
+        default=None, description='Replaces it when given; null clears it.'
+    )
 
 
 class AnalyticsViewResponse(BaseModel):
@@ -911,6 +926,15 @@ class AnalyticsViewResponse(BaseModel):
     definition: dict[str, Any]
     period: AnalyticsPeriod
     shared_with: list[str] = Field(description='Shown to the owner only; empty for shared users.')
+    presentation: dict[str, Any] | None
+    valid: bool = Field(
+        description='Whether the stored definition and period still validate today, as a run '
+        'would check them before querying (#400).'
+    )
+    problem: str | None = Field(
+        description='When not valid, the code a run would answer: `analytics.view_invalid` or '
+        '`analytics.period_invalid`.'
+    )
     creation_time: LocalDateTime
     modification_time: LocalDateTime
 
@@ -943,7 +967,8 @@ class AnalyticsScheduleCreate(BaseModel):
     recipients: list[str] = Field(
         default=[],
         max_length=MAX_RECIPIENTS,
-        description="Active users who hold the view's families (and cost for a sensitive measure).",
+        description="Active users who hold the view's families (and cost for a sensitive "
+        'measure). Empty: each send goes to the owner alone.',
     )
     enabled: bool = True
 
@@ -968,18 +993,28 @@ class AnalyticsScheduleUpdate(BaseModel):
     enabled: bool | None = None
 
 
+class AnalyticsLastSend(BaseModel):
+    occurrence: LocalDateTime
+    outcome: SendOutcome = Field(description='A row left running over 10 minutes reads as failed.')
+    code: str | None = Field(description='The spec 036 code of a failure or skip.')
+
+
 class AnalyticsScheduleResponse(BaseModel):
     analytics_schedule_id: int
     analytics_view: int
+    view_name: str
+    owner: str = Field(description="The view's owner, user id.")
+    owner_name: str | None = Field(description="The owner's employee name.")
     cadence: Cadence
     weekdays: list[int]
     month_day: int | None
     time_of_day: time
     format: ExportFormat
     subject: str
-    recipients: list[str]
+    recipients: list[str] = Field(description='Empty: the send goes to the owner alone.')
     enabled: bool
     next_run_time: LocalDateTime
+    last_send: AnalyticsLastSend | None = Field(description='The latest attempt; null before any.')
 
 
 class AnalyticsSendResponse(BaseModel):
@@ -993,3 +1028,10 @@ class AnalyticsSendResponse(BaseModel):
     dropped: list[str] = Field(description='Recipients who no longer qualified at send time.')
     size: int | None = Field(description='Attachment bytes.')
     row_count: int | None
+
+
+class AnalyticsRecipient(BaseModel):
+    """An active user, as the recipients and share pickers list them (#400)."""
+
+    user_id: str
+    name: str | None = Field(description="The user's employee name.")

@@ -196,6 +196,8 @@ AnalyticsDetailResponse:
   items: [AnalyticsDetailItem, ...]
   total: int
   sums: dict               # amount, quantity, discount, cost and margin (the last two when visible) over every page: they equal the aggregate
+  start: date              # #400: the period run, the request's or the one a saved view resolved to
+  end: date
 
 AnalyticsDetailItem:
   kind: DetailKind

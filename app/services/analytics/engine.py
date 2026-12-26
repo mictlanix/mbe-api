@@ -21,13 +21,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.clock import local_now
 from app.core.config import settings
-from app.core.deps import CurrentUser, can_see_every_facility, forbidden, has_any_privilege
+from app.core.deps import CurrentUser, can_see_every_facility, forbidden
 from app.core.error_codes import ErrorCode
 from app.core.errors import DomainError
 from app.enums import AccessRight, PaymentMethod, SystemObject
+from app.models.commission import CommissionAgent
 from app.models.core import Employee, Facility, Label, PointSale
 from app.models.customer import Customer
 from app.models.product import Product
+from app.models.user import AccessPrivilege
 from app.schemas.analytics import (
     AnalyticsFilter,
     AnalyticsKey,
@@ -110,17 +112,42 @@ async def resolve_scope(db: AsyncSession, current: CurrentUser, facility: int | 
 async def families(db: AsyncSession, current: CurrentUser) -> set[Family]:
     """The analytics families the caller holds (FR-060). A commission agent holds commissions
     without 112, for their own lines only (`own_commissions`, spec 038 R11)."""
-    if current.administrator:
-        return set(Family)
-    held = {
-        family
-        for family, objects in FAMILY_PRIVILEGES.items()
-        if await has_any_privilege(db, current.user_id, [(o, AccessRight.READ) for o in objects])
-    }
-    if Family.COMMISSIONS not in held and await commission_service.is_agent(
-        db, current.employee_id
-    ):
-        held.add(Family.COMMISSIONS)
+    return (await families_of(db, [current]))[current.user_id]
+
+
+async def families_of(db: AsyncSession, users: Sequence[CurrentUser]) -> dict[str, set[Family]]:
+    """`families` for each user, in two queries however many they are (#400): the read rights on
+    the families' objects, and which of them are commission agents."""
+    others = [user for user in users if not user.administrator]
+    reads: dict[str, set[int]] = {user.user_id: set() for user in others}
+    agents: set[int] = set()
+    if others:
+        wanted = {int(o) for objects in FAMILY_PRIVILEGES.values() for o in objects}
+        table = AccessPrivilege
+        rights = await db.execute(
+            select(table.user_id, table.system_object, table.privileges).where(
+                table.user_id.in_(reads), table.system_object.in_(wanted)
+            )
+        )
+        for user_id, system_object, mask in rights.all():
+            if mask & AccessRight.READ:
+                reads[user_id].add(system_object)
+        employees = {user.employee_id for user in others}
+        query = select(CommissionAgent.employee).where(CommissionAgent.employee.in_(employees))
+        agents = set((await db.execute(query)).scalars())
+    held: dict[str, set[Family]] = {}
+    for user in users:
+        if user.administrator:
+            held[user.user_id] = set(Family)
+            continue
+        found = {
+            family
+            for family, objects in FAMILY_PRIVILEGES.items()
+            if any(int(o) in reads[user.user_id] for o in objects)
+        }
+        if user.employee_id in agents:
+            found.add(Family.COMMISSIONS)
+        held[user.user_id] = found
     return held
 
 
