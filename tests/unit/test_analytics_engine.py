@@ -114,8 +114,38 @@ def test_change_and_change_pct(
 
 def test_previous_period_has_the_same_length_and_ends_the_day_before() -> None:
     assert engine.comparison_period(
-        date(2026, 3, 1), date(2026, 3, 31), Comparison.PREVIOUS_PERIOD
-    ) == (date(2026, 1, 29), date(2026, 2, 28))
+        date(2026, 3, 2), date(2026, 3, 31), Comparison.PREVIOUS_PERIOD
+    ) == (date(2026, 1, 31), date(2026, 3, 1))
+
+
+@pytest.mark.parametrize(
+    ('start', 'end', 'before_start', 'before_end'),
+    [
+        (date(2026, 11, 1), date(2026, 11, 30), date(2026, 10, 1), date(2026, 10, 31)),
+        (date(2025, 3, 1), date(2025, 3, 31), date(2025, 2, 1), date(2025, 2, 28)),
+        (date(2028, 3, 1), date(2028, 3, 31), date(2028, 2, 1), date(2028, 2, 29)),
+        (date(2026, 4, 1), date(2026, 6, 30), date(2026, 1, 1), date(2026, 3, 31)),
+        (date(2026, 1, 1), date(2026, 12, 31), date(2025, 1, 1), date(2025, 12, 31)),
+        (date(2026, 1, 1), date(2026, 2, 28), date(2025, 11, 1), date(2025, 12, 31)),
+        (date(2026, 12, 1), date(2026, 12, 24), date(2026, 11, 1), date(2026, 11, 24)),
+        (date(2026, 3, 1), date(2026, 3, 30), date(2026, 2, 1), date(2026, 2, 28)),
+        (date(2026, 1, 1), date(2026, 12, 24), date(2025, 1, 1), date(2025, 12, 24)),
+    ],
+)
+def test_previous_period_from_a_first_shifts_by_whole_months(
+    start: date, end: date, before_start: date, before_end: date
+) -> None:
+    """#401: whole months against the months just before; to date against their same days."""
+    assert engine.comparison_period(start, end, Comparison.PREVIOUS_PERIOD) == (
+        before_start,
+        before_end,
+    )
+
+
+def test_same_period_last_year_ends_a_whole_february_on_its_last_day() -> None:
+    assert engine.comparison_period(
+        date(2029, 2, 1), date(2029, 2, 28), Comparison.SAME_PERIOD_LAST_YEAR
+    ) == (date(2028, 2, 1), date(2028, 2, 29))
 
 
 def test_same_period_last_year_maps_feb_29_to_feb_28() -> None:
