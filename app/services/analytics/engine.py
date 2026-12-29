@@ -26,8 +26,8 @@ from app.core.deps import CurrentUser, can_see_every_facility, forbidden
 from app.core.error_codes import ErrorCode
 from app.core.errors import DomainError
 from app.enums import AccessRight, PaymentMethod, SystemObject
-from app.models.commission import CommissionAgent
-from app.models.core import Employee, Facility, Label, PointSale
+from app.models.commission import CommissionAgent, CommissionParticipation
+from app.models.core import Employee, Facility, Label, PointSale, Warehouse
 from app.models.customer import Customer
 from app.models.fiscal import TaxpayerIssuer
 from app.models.product import Product
@@ -966,6 +966,15 @@ async def resolve_labels(
                 )
             case DimensionKey.LABEL:
                 rows = select(Label.label_id, Label.name).where(Label.label_id.in_(ids))
+            case DimensionKey.WAREHOUSE:
+                rows = select(Warehouse.warehouse_id, Warehouse.name).where(
+                    Warehouse.warehouse_id.in_(ids)
+                )
+            case DimensionKey.COMMISSION_PARTICIPATION:
+                rows = select(
+                    CommissionParticipation.commission_participation_id,
+                    CommissionParticipation.name,
+                ).where(CommissionParticipation.commission_participation_id.in_(ids))
             case DimensionKey.SUPPLIER:
                 rows = select(Supplier.supplier_id, Supplier.name).where(
                     Supplier.supplier_id.in_(ids)
