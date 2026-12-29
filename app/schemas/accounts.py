@@ -64,9 +64,12 @@ class AccountScope(BaseModel):
 
 
 class AccountTotals(BaseModel):
-    owed: Decimal
-    overdue: Decimal
-    buckets: Buckets
+    """Null each, with `analytics.history_missing`, when the month-end `as_of` read was never
+    written: nothing to total is no 0.00 (#435)."""
+
+    owed: Decimal | None
+    overdue: Decimal | None
+    buckets: Buckets | None
 
 
 class AccountsSummaryResponse(BaseModel):

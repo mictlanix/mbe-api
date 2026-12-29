@@ -5,10 +5,13 @@ One credit order of 1000, confirmed 2026-02-10 and still open. January's month-e
 before it existed (a marker, no rows), March's with it; February's is never written.
 """
 
+import csv
+import io
 from collections.abc import Iterator
 from datetime import date, datetime
 from decimal import Decimal
 
+import openpyxl
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import update
@@ -18,6 +21,7 @@ from app.core.clock import local_now
 from app.jobs import snapshot_receivables as job
 from app.models.customer import Customer
 from app.services.analytics import cache
+from tests.analytics_export import export
 from tests.integration.receivable_seed import credit_order
 
 pytestmark = pytest.mark.usefixtures('seeded')
@@ -198,3 +202,44 @@ async def test_accounts_receivable_as_of_an_unwritten_month_end_warns(
     assert [row['owed'] for row in written['items']] == ['1000.00']
     assert written['warnings'] == live['warnings'] == []
     assert Decimal(live['totals']['owed']) == Decimal('1000.00')
+
+
+# ── Totals beside the warning (#435) ──────────────────────────────────────────
+
+
+async def test_the_receivables_detail_sum_is_null_with_the_warning(client: AsyncClient) -> None:
+    missing = await _detail(client, **FEBRUARY)
+    empty = await _detail(client, **JANUARY)
+    written = await _detail(client, **MARCH)
+
+    assert missing['sums'] == {'amount': None}
+    assert empty['sums'] == {'amount': '0.00'}
+    assert written['sums'] == {'amount': '1000.00'}
+
+
+async def test_the_receivables_export_total_is_blank_with_the_warning(
+    client: AsyncClient,
+) -> None:
+    detail = {'kind': 'receivables', **FEBRUARY}
+    csv_file, xlsx_file, pdf_file = [
+        await export(client, {'format': f, 'detail': detail}) for f in ('csv', 'xlsx', 'pdf')
+    ]
+
+    assert [f.status_code for f in (csv_file, xlsx_file, pdf_file)] == [200, 200, 200]
+    (total,) = csv.DictReader(io.StringIO(csv_file.content.decode('utf-8-sig')))
+    assert (total['document_id'], total['amount']) == ('TOTAL', '')
+    sheet = openpyxl.load_workbook(io.BytesIO(xlsx_file.content))['Datos']
+    header, line = [[cell.value for cell in row] for row in sheet.iter_rows(max_row=2)]
+    assert line[0] == 'TOTAL'
+    assert line[header.index('Importe')] is None
+
+
+async def test_accounts_receivable_totals_are_null_with_the_warning(client: AsyncClient) -> None:
+    missing = await _get(client, AR, as_of='2026-02-28')
+    empty = await _get(client, AR, as_of='2026-01-31')
+    written = await _get(client, AR, as_of='2026-03-31')
+
+    assert missing['totals'] == {'owed': None, 'overdue': None, 'buckets': None}
+    assert Decimal(empty['totals']['owed']) == Decimal(empty['totals']['buckets']['current']) == 0
+    assert Decimal(written['totals']['owed']) == Decimal(written['totals']['overdue']) == 1000
+    assert Decimal(written['totals']['buckets']['1-30']) == 1000
