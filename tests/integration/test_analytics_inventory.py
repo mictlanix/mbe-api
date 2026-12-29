@@ -477,6 +477,25 @@ async def test_the_stock_detail_sorts_by_value_cover_suggested_and_name(
     assert assert_problem(refused, 422, 'analytics.sort_invalid')['params'] == {'sort': 'value'}
 
 
+async def test_warehouses_are_labelled_by_name(client: AsyncClient, db: AsyncSession) -> None:
+    """#422: a warehouse row's label is its name, as a facility's; the key stays its id."""
+    m = await _product(db, 'WH', ('9', datetime(2026, 6, 2)))
+
+    response = await client.post(
+        '/api/v1/analytics/query',
+        json={
+            'measures': ['units_in'],
+            'dimensions': ['warehouse'],
+            'filters': [{'dimension': 'product', 'values': [str(m)]}],
+            **JUNE,
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    keys = [row['keys'] for row in response.json()['rows']]
+    assert keys == [[{'dimension': 'warehouse', 'value': '1', 'label': 'Almacén'}]]
+
+
 async def test_movement_types_and_facilities_are_labelled_by_name(
     client: AsyncClient, db: AsyncSession
 ) -> None:

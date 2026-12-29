@@ -791,6 +791,7 @@ async def test_the_list_holds_only_the_callers_live_exports_newest_first(
     [
         (q('net_sales', dimensions=['customer_type']), {'Crédito', 'Contado'}),
         (q('collected', dimensions=['payment_method']), {formatting.method_name(1)}),
+        (q('units', dimensions=['warehouse']), {'Almacén'}),  # #422
     ],
 )
 async def test_a_query_export_names_coded_rows_in_spanish(
