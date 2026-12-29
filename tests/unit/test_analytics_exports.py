@@ -3,6 +3,7 @@
 import io
 from datetime import date, datetime
 from decimal import Decimal
+from types import SimpleNamespace
 
 import openpyxl
 import pytest
@@ -292,3 +293,46 @@ def test_columns_that_never_apply_are_left_out() -> None:
     assert movements == [
         'document_id', 'folio', 'date', 'facility', 'product_code', 'product_name', 'quantity',
     ]  # fmt: skip
+
+
+def _section(**values: Decimal) -> SimpleNamespace:
+    """A query answer as `customer_table` reads it: one row, a remainder and the totals."""
+    key = SimpleNamespace(label='current')
+    row = SimpleNamespace(keys=[key], values=values, comparison=None)
+    return SimpleNamespace(rows=[row], others=row, totals=row)
+
+
+@pytest.mark.parametrize(
+    ('sales', 'receivable', 'vat'),
+    [
+        (True, True, 'Sin IVA en ventas; los saldos por cobrar incluyen IVA'),
+        (False, True, 'Incluido'),
+        (True, False, 'Sin IVA'),
+    ],
+)
+def test_the_customer_export_is_in_spanish_and_says_what_its_amounts_hold(
+    sales: bool, receivable: bool, vat: str
+) -> None:
+    """#433: sections, measures, aging buckets and "(otros)" in Spanish in XLSX and PDF, keys in
+    the CSV; the IVA line says the receivable balances include VAT."""
+    result = SimpleNamespace(
+        customer=1, customer_name='C', last_purchase=None, orders_per_month=Decimal(1),
+        days_between_orders=None, credit_limit=None, credit_utilization=None,
+        owed_company=Decimal(5), top_products=None,
+        sales=_section(net_sales=Decimal(1)) if sales else None,
+        receivable=_section(receivable=Decimal(2)) if receivable else None,
+    )  # fmt: skip
+
+    table = exports.customer_table(result, [('IVA', 'Sin IVA')])
+
+    assert dict(table.cover)['IVA'] == vat
+    named = {tuple(row[:3]) for row in exports.labelled(table).rows}
+    keyed = {tuple(row[:3]) for row in table.rows}
+    if sales:
+        assert ('Ventas', '(otros)', 'Ventas netas') in named
+        assert ('sales', '(others)', 'net_sales') in keyed
+        assert ('Cliente', '', 'Pedidos por mes') in named
+    if receivable:
+        assert ('Antigüedad del saldo', 'Al corriente', 'Por cobrar') in named
+        assert ('receivable', 'current', 'receivable') in keyed
+        assert ('Cliente', '', 'Saldo en toda la empresa') in named

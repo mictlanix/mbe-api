@@ -21,6 +21,7 @@ from tests.api.test_analytics_operations import (  # noqa: F401  (fixtures)
     BASE,
     COST,
     MAY,
+    SALES,
     STOCK_REPORT,
     _clerk,
     _fresh_cache,
@@ -183,3 +184,76 @@ async def test_a_receivables_export_says_vat_is_included_and_has_only_its_column
             assert keys == {('current', '1-7'), ('1-30', 'overdue')}
         else:
             assert buckets == {('1–30 días', 'Vencido')}
+
+
+async def test_the_kardex_pdf_shows_the_resumen_lines(
+    http: AsyncClient,  # noqa: F811
+    db: AsyncSession,  # noqa: F811
+    stock: Inventory,  # noqa: F811
+) -> None:
+    """#434: the PDF's header holds the XLSX Resumen's product, warehouse, balance and cost lines,
+    the quantities and money as the PDF formats them."""
+    await grant(db, STOCK_REPORT, *COST)
+    pair = await _pair(http, 'OUT')
+    await cost(db, pair['product'], '2.5')
+    kardex = {'product': pair['product'], 'warehouse': pair['warehouse'], **MAY}
+    product = await db.get(Product, pair['product'])
+    warehouse = await db.get(Warehouse, pair['warehouse'])
+
+    pdf = await export(http, {'format': 'pdf', 'kardex': kardex})
+
+    # pypdf reads the header's names, then its values, each on its own line.
+    text = _pdf_text(pdf)
+    lines = iter(text.splitlines())
+    names = (
+        'Producto', 'Almacén', 'Saldo inicial', 'Entradas', 'Salidas', 'Costo unitario',
+        'Valor inicial', 'Valor final',
+    )  # fmt: skip
+    values = (
+        f'{product.code} {product.name}', warehouse.name, '0', '5', '5', '$2.50', '$0.00', '$0.00',
+    )  # fmt: skip
+    assert all(name in text for name in names), text
+    missing = [line for line in values if line not in lines]  # in this order
+    assert not missing, (missing, text)
+
+
+#: Customer 360's internal names, which XLSX and PDF write in Spanish (#433).
+CUSTOMER_KEYS = (
+    'sales', 'receivable', 'top_products', 'net_sales', 'gross_margin', 'receivable_current',
+    'orders_per_month', 'owed_company', '(others)', 'current',
+)  # fmt: skip
+
+
+async def test_the_customer_export_names_its_sections_and_measures_in_spanish(
+    http: AsyncClient,  # noqa: F811
+    db: AsyncSession,  # noqa: F811
+) -> None:
+    """#433: sections, measures and aging buckets by their Spanish names in XLSX and PDF, by their
+    keys in the CSV; the IVA line says the receivable balances include VAT."""
+    now = local_now().replace(microsecond=0)
+    await credit_order(db, confirmed=now - timedelta(days=5), due=now + timedelta(days=3))
+    await grant(db, SALES, SystemObject.RECEIVED_PAYMENTS, SystemObject.ACCOUNTS_RECEIVABLE, *COST)
+    period = {'start': (now.date() - timedelta(days=30)).isoformat(), 'end': now.date().isoformat()}
+
+    xlsx, csv_, pdf = await _all(http, {'customer': {'customer': 1, **period}})
+
+    _, rows = _datos(xlsx)
+    shown = {(r['Sección'].value, r['Fila'].value, r['Medida'].value) for r in rows}
+    assert ('Ventas', 'TOTAL', 'Ventas netas') in shown
+    assert ('Ventas', 'TOTAL', 'Utilidad bruta') in shown
+    assert ('Antigüedad del saldo', 'Al corriente', 'Por cobrar vigente') in shown
+    assert ('Productos más comprados', 'TOTAL', 'Unidades netas') in shown
+    assert ('Cliente', '', 'Pedidos por mes') in shown
+    assert ('Cliente', '', 'Saldo en toda la empresa') in shown
+    written = {v for line in shown for v in line}
+    assert not written & set(CUSTOMER_KEYS), written & set(CUSTOMER_KEYS)
+    keys = {(line['section'], line['row'], line['measure']) for line in _csv(csv_)}
+    assert ('sales', 'TOTAL', 'net_sales') in keys
+    assert ('receivable', 'current', 'receivable_current') in keys
+    assert ('customer', '', 'owed_company') in keys
+    vat = 'Sin IVA en ventas; los saldos por cobrar incluyen IVA'
+    assert _resumen(xlsx)['IVA'].value == vat
+    text = _pdf_text(pdf)
+    assert 'Ventas netas' in text and 'Antigüedad del saldo' in text
+    assert 'net_sales' not in text and 'receivable_current' not in text
+    assert 'saldos por cobrar incluyen IVA' in ' '.join(text.split())
