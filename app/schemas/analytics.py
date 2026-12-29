@@ -749,6 +749,12 @@ class AnalyticsKardexRow(BaseModel):
     source: str
     reference: int
     document_id: int | None = Field(description='Null when the entry does not resolve.')
+    folio: str | None = Field(
+        default=None,
+        description="The document's folio, the number its own screen shows, as the movements "
+        'detail gives it; null when the entry does not resolve or the document has none (a '
+        'purchase order, an itinerary, a transfer never numbered).',
+    )
     quantity: Decimal = Field(description='Signed: positive in, negative out.')
     balance: Decimal
     value: Decimal | None = Field(

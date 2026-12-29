@@ -530,6 +530,7 @@ def kardex_table(
         Column('source', 'Movimiento', 'text'),
         Column('reference', 'Referencia', 'int'),
         Column('document_id', 'Documento', 'int'),
+        Column('folio', 'Folio', 'text'),
         Column('quantity', 'Cantidad', 'quantity'),
         Column('balance', 'Saldo', 'quantity'),
     ]

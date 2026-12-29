@@ -733,7 +733,7 @@ async def _movements(
             AnalyticsDetailItem(
                 kind=DetailKind.MOVEMENTS, id=row.id,
                 document_id=None if document is None else document.id,
-                folio=None if document is None or document.serial is None else str(document.serial),
+                folio=kardex_service.folio(document),
                 date=row.at, facility=row.facility, customer=None, customer_name=None,
                 salesperson=None, product=row.product, product_code=row.product_code,
                 product_name=row.product_name, quantity=engine.quantity(row.quantity),
