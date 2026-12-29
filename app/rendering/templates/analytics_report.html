@@ -1,6 +1,7 @@
 {#- Analytics PDF (spec 037, FR-052): a query, a detail or the dashboard, on the letter layout.
 
-Context: header (see _print_layout), title, cover [(name, value)], landscape, and either
+Context: header (see _print_layout), title, cover [(name, value)] (a value is text or an
+  exports.Figure, formatted by its unit), landscape, and either
   table: exports.Table (columns, rows, totals), or
   kpis and charts: the dashboard's KPIs and its series prepared as chart data. -#}
 {% extends '_print_layout.html' %}
@@ -40,7 +41,7 @@ Context: header (see _print_layout), title, cover [(name, value)], landscape, an
 <section class="analytics{% if landscape %} analytics-wide{% endif %}">
 	<h2>{{ title }}</h2>
 	<dl class="cover">
-		{%- for name, value in cover %}<dt>{{ name }}</dt><dd>{{ value }}</dd>{% endfor %}
+		{%- for name, value in cover %}<dt>{{ name }}</dt><dd>{% if value is string %}{{ value }}{% else %}{{ cell(value.value, value.unit) }}{% endif %}</dd>{% endfor %}
 	</dl>
 
 	{% if table %}

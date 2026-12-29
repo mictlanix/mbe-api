@@ -630,11 +630,13 @@ def kardex_table(
 
 def customer_table(result: AnalyticsCustomerResponse, cover: list[tuple[str, str]]) -> Table:
     """One line per section row and measure, with its comparison, then the customer's figures. The
-    row is the keys' labels, "(others)" or TOTAL; a section the caller lacks has no lines."""
+    row is the keys' labels, "(others)" or TOTAL; a section the caller lacks has no lines. XLSX and
+    PDF name the sections, measures, aging buckets and "(others)" in Spanish (#433); the CSV keeps
+    the keys."""
     columns = [
-        Column('section', 'Sección', 'text'),
-        Column('row', 'Fila', 'text'),
-        Column('measure', 'Medida', 'text'),
+        Column('section', 'Sección', 'text', SECTION_NAMES),
+        Column('row', 'Fila', 'text', {'(others)': '(otros)'} | CODED_NAMES['bucket']),
+        Column('measure', 'Medida', 'text', CUSTOMER_MEASURE_NAMES),
         Column('value', 'Valor', 'quantity'),
         Column('comparison', 'Comparación', 'quantity'),
     ]
@@ -665,6 +667,10 @@ def customer_table(result: AnalyticsCustomerResponse, cover: list[tuple[str, str
         ]
     rows += [['customer', '', key, value, None] for key, value in figures]
     lines = [('Cliente', f'{result.customer} {result.customer_name}'), *cover]
+    if result.receivable is not None:
+        # Sales are always without VAT here; receivable balances always include it (#433).
+        vat = 'Incluido' if result.sales is None else CUSTOMER_VAT
+        lines = [(n, vat if n == 'IVA' else v) for n, v in lines]
     return Table(f'Cliente {result.customer_name}', columns, rows, None, lines)
 
 
@@ -1018,6 +1024,20 @@ CODED_NAMES: dict[str, dict[str, str]] = {
     'movement': {'sale': 'Venta', 'refund': 'Devolución'},
     'verified': {'true': 'Sí', 'false': 'No'},
 }  # fmt: skip
+#: The customer 360 export's sections and its own figures as the Cliente 360 screen names them
+#: (mbe-ui `customer360*`); its measures as `MEASURE_NAMES` does (#433).
+SECTION_NAMES = {
+    'sales': 'Ventas', 'receivable': 'Antigüedad del saldo',
+    'top_products': 'Productos más comprados', 'customer': 'Cliente',
+}  # fmt: skip
+CUSTOMER_MEASURE_NAMES = {k.value: v for k, v in MEASURE_NAMES.items()} | {
+    'last_purchase': 'Última compra', 'orders_per_month': 'Pedidos por mes',
+    'days_between_orders': 'Días entre compras', 'credit_limit': 'Límite de crédito',
+    'credit_utilization': 'Uso del crédito', 'owed_company': 'Saldo en toda la empresa',
+}  # fmt: skip
+#: The customer 360 export's IVA line when it holds sales and receivable balances (#433): its
+#: sales never include VAT, the balances always do (spec 038 R9).
+CUSTOMER_VAT = 'Sin IVA en ventas; los saldos por cobrar incluyen IVA'
 #: The lists whose amounts ignore `vat`, and whether they include VAT (#427): open credit orders'
 #: balances, payments as tendered and commission lines (whose base is the line with VAT) do;
 #: purchase lines (before tax) and stock and movements (at cost) don't. Orders with flag
@@ -1208,7 +1228,8 @@ async def render_pdf(db: AsyncSession, checked: Checked, answer: Any) -> bytes:
     context = {
         'header': header,
         'title': title,
-        'cover': await _cover(db, checked),
+        # A table's cover is its Resumen, so the PDF shows the same lines (#434).
+        'cover': table.cover if table is not None else await _cover(db, checked),
         'table': table,
         'landscape': table is None or len(table.columns) > LANDSCAPE_COLUMNS,
         'kpis': kpis,
