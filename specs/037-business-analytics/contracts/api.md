@@ -209,7 +209,7 @@ AnalyticsDetailResponse:
   as_of: datetime
   items: [AnalyticsDetailItem, ...]
   total: int
-  sums: dict               # amount, quantity, discount, cost and margin (the last two when visible) over every page: they equal the aggregate; orders, lines and refunds add amount_with_cost and cost_coverage when visible (#413)
+  sums: dict               # amount, quantity, discount, cost and margin (the last two when visible) over every page: they equal the aggregate; orders, lines and refunds add amount_with_cost and cost_coverage when visible (#413); receivables' amount is null with analytics.history_missing (#435)
   start: date              # #400: the period run, the request's or the one a saved view resolved to
   end: date
   warnings: [WarningPart, ...]  # #414: receivables only, analytics.history_missing when the month-end was never written

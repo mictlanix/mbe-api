@@ -22,6 +22,7 @@ from app.schemas.accounts import (
     AccountPayment,
     AccountScope,
     AccountsSummaryResponse,
+    AccountTotals,
     PartyDetail,
     StatementEmailRequest,
     StatementEmailResponse,
@@ -102,6 +103,8 @@ async def list_accounts_receivable(
         as_of=None if moment == today else moment,
     )
     unwritten = await balances.unwritten(db, [moment])
+    if unwritten:  # a month-end never written has nothing to total, which is no zero (#435)
+        result['totals'] = AccountTotals(owed=None, overdue=None, buckets=None)
     return AccountsSummaryResponse(
         **result, scope=AccountScope(facility=scope, all_facilities=scope is None), as_of=moment,
         warnings=[engine.history_missing(unwritten)] if unwritten else [],
