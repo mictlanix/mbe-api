@@ -194,8 +194,6 @@ def write_xlsx(table: Table, path: Path | io.BytesIO) -> None:
         for unit, f in CELL_FORMATS.items()
     }
 
-    formats['quantity_whole'] = workbook.add_format({'num_format': '#,##0'})
-    totals['quantity_whole'] = workbook.add_format({'num_format': '#,##0', 'bold': True})
     cover = workbook.add_worksheet('Resumen')
     cover.set_column(0, 0, 22)
     cover.set_column(1, 1, 60)
@@ -233,10 +231,7 @@ def _write_row(
         elif column.unit in ('money', 'quantity', 'count', 'ratio', 'int') and not isinstance(
             value, str
         ):
-            cell_format = formats.get(column.unit)
-            if column.unit == 'quantity' and float(value).is_integer():
-                cell_format = formats.get('quantity_whole', cell_format)
-            sheet.write_number(number, index, float(value), cell_format)
+            sheet.write_number(number, index, float(value), formats.get(column.unit))
         elif column.unit in ('date', 'datetime') and isinstance(value, (date, datetime)):
             moment = (
                 value

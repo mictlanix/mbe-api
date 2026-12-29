@@ -98,23 +98,6 @@ def test_the_xlsx_cells_are_typed_and_formatted() -> None:
     assert book['Resumen']['A3'].value == 'Periodo'
 
 
-def test_xlsx_whole_quantities_have_no_trailing_dot() -> None:
-    table = Table(
-        'Consulta',
-        [Column('units', 'Unidades', 'quantity')],
-        [[Decimal('12.0000')], [Decimal('0.0000')], [Decimal('1.5000')]],
-        [Decimal('12.0000')],
-    )
-    buffer = io.BytesIO()
-    exports.write_xlsx(table, buffer)
-    data = openpyxl.load_workbook(io.BytesIO(buffer.getvalue()))['Datos']
-
-    assert data['A2'].number_format == '#,##0'
-    assert data['A3'].number_format == '#,##0'
-    assert data['A4'].number_format == '#,##0.####'
-    assert data['A5'].number_format == '#,##0' and data['A5'].font.b
-
-
 def _detail(kind: DetailKind, **kw: object) -> AnalyticsDetailRequest:
     return AnalyticsDetailRequest(kind=kind, start=date(2026, 5, 1), end=date(2026, 5, 31), **kw)
 
