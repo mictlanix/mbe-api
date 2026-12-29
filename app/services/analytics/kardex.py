@@ -124,6 +124,7 @@ async def read(
                 source=row.source_name,
                 reference=row.reference,
                 document_id=None if row.document is None else row.document.id,
+                folio=kardex_service.folio(row.document),
                 quantity=row.quantity_in - row.quantity_out,
                 balance=row.balance,
                 value=valued(row.balance),

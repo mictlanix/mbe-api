@@ -36,10 +36,8 @@ from app.core.error_codes import ErrorCode
 from app.core.errors import DomainError, not_found
 from app.enums import TransactionType
 from app.models.analytics import AnalyticsExport, AnalyticsView
-from app.models.commission import CommissionParticipation
 from app.models.core import Employee, Facility, Warehouse
 from app.models.product import Product
-from app.models.supplier import Supplier
 from app.rendering import formatting
 from app.schemas import ListResponse
 from app.schemas.analytics import (
@@ -588,6 +586,7 @@ def kardex_table(
         Column('source', 'Movimiento', 'text', CODED_NAMES['source']),
         Column('reference', 'Referencia', 'int'),
         Column('document_id', 'Documento', 'int'),
+        Column('folio', 'Folio', 'text'),
         Column('quantity', 'Cantidad', 'quantity'),
         Column('balance', 'Saldo', 'quantity'),
     ]
@@ -1049,17 +1048,6 @@ def as_of(request: Any) -> date | None:
     return None
 
 
-#: The entity dimensions the engine's labels leave as ids, named here from their own rows.
-OWN_NAMES = {
-    DimensionKey.WAREHOUSE: (Warehouse, Warehouse.warehouse_id),
-    DimensionKey.SUPPLIER: (Supplier, Supplier.supplier_id),
-    DimensionKey.COMMISSION_PARTICIPATION: (
-        CommissionParticipation,
-        CommissionParticipation.commission_participation_id,
-    ),
-}
-
-
 def value_name(dimension: DimensionKey, value: Any, label: str) -> str:
     """A dimension value in Spanish as mbe-ui shows it: "none", coded values, weekdays, payment
     methods and cash sessions; any other value by its `label`."""
@@ -1086,9 +1074,6 @@ async def _filter_names(db: AsyncSession, request: Any) -> str:
         dimension = item.dimension
         values = [engine.parse_value(dimension, v) for v in item.values]
         looked_up = await engine.resolve_labels(db, [dimension], [(v,) for v in values])
-        if dimension in OWN_NAMES:
-            rows = await fk_expansion.batch_fetch(db, *OWN_NAMES[dimension], values)
-            looked_up |= {(dimension, k): row.name for k, row in rows.items()}
 
         def name(value: Any, given: str) -> str:
             if value is not None and dimension in (DimensionKey.BRAND, DimensionKey.MODEL):

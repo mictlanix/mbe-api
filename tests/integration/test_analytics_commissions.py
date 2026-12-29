@@ -241,6 +241,21 @@ async def test_by_agent_label_participation_and_month(
     assert {keys[0] for keys in _rows(by_month)} == {'2026-03-01', '2026-04-01'}
 
 
+async def test_participations_are_named_on_every_filled_month(
+    client: AsyncClient, book: dict[str, int]
+) -> None:
+    """#422: a month with no line of a participation still names it, not by its id."""
+    body = await _query(
+        client, 'commission', dimensions=['date', 'commission_participation'], grain='month',
+        start='2026-02-01', fill_dates=True,
+    )  # fmt: skip
+
+    keys = [row['keys'][1] for row in body['rows']]
+    assert {k['value'] for k in keys} == {'1', '2', '3'}
+    assert len(keys) > len({k['value'] for k in keys}), 'some month has no line of one'
+    assert all(k['label'] != k['value'] for k in keys)
+
+
 async def test_by_date_commissions_use_month_grain(
     client: AsyncClient, book: dict[str, int]
 ) -> None:

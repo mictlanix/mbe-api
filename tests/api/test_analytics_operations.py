@@ -407,6 +407,7 @@ async def test_the_customer_export_gives_the_responses_figures(
         expected[('customer', '', figure)] = (value or '', '')
     assert found == expected
     assert found[('sales', 'TOTAL', 'net_sales')] == ('300.00', '0.00')
+    assert ('sales', 'TOTAL', 'cost_coverage') in found  # #421
 
 
 # ── Spec 038, T067: the SC-006 sweep over every new route ─────────────────────
