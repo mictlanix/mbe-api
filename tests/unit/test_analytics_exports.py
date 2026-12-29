@@ -175,3 +175,120 @@ def test_every_measure_and_dimension_has_a_spanish_header() -> None:
     for names, catalog in named:
         for key, name in names.items():
             assert name and name != catalog[key].label, key
+
+
+def test_whole_quantities_show_without_a_dot_and_stay_numbers() -> None:
+    """#424: `#,##0` for a whole quantity, `#,##0.####` otherwise, the TOTAL line alike."""
+    values = ['12', '0', '-9', '0.47', '1260']
+    table = Table(
+        'Existencias',
+        [
+            Column('code', 'Código', 'text'),
+            Column('a', 'A', 'quantity'),
+            Column('b', 'B', 'quantity'),
+        ],
+        [[f'P{n}', Decimal(v), Decimal('1.0000')] for n, v in enumerate(values)],
+        ['TOTAL', Decimal('1263.4700'), Decimal('5.0000')],
+    )
+    buffer = io.BytesIO()
+    exports.write_xlsx(table, buffer)
+    data = openpyxl.load_workbook(io.BytesIO(buffer.getvalue()))['Datos']
+
+    cells = [data.cell(row, 2) for row in range(2, 7)]
+    assert [c.value for c in cells] == [12, 0, -9, 0.47, 1260]
+    assert all(c.data_type == 'n' for c in cells)
+    assert [c.number_format for c in cells] == ['#,##0', '#,##0', '#,##0', '#,##0.####', '#,##0']
+    assert data['B7'].number_format == '#,##0.####' and data['B7'].font.b
+    assert data['C7'].value == 5 and data['C7'].number_format == '#,##0' and data['C7'].font.b
+
+
+def test_coded_columns_are_named_in_xlsx_and_keyed_in_csv() -> None:
+    """#425: XLSX (and the PDF, from the same `labelled` table) write each key's Spanish name,
+    each of a list's keys too; the CSV keeps the keys."""
+    flags = Column('flags', 'Alertas', 'text', exports.CODED_NAMES['flags'])
+    source = Column('source', 'Movimiento', 'text', exports.CODED_NAMES['source'])
+    table = Table(
+        'Existencias',
+        [Column('code', 'Código', 'text'), flags, source],
+        [['P1', 'stock_out, below_reorder', 'inventory_transfer'], ['P2', None, 'unknown']],
+        ['TOTAL', None, None],
+    )
+
+    assert exports.labelled(table).rows == [
+        ['P1', 'Agotado, Por reabastecer', 'Traspaso'],
+        ['P2', None, 'Movimiento'],
+    ]
+    buffer = io.BytesIO()
+    exports.write_xlsx(table, buffer)
+    data = openpyxl.load_workbook(io.BytesIO(buffer.getvalue()))['Datos']
+    assert data['B2'].value == 'Agotado, Por reabastecer' and data['C2'].value == 'Traspaso'
+    buffer = io.BytesIO()
+    exports.write_csv(table, buffer)
+    assert buffer.getvalue().decode('utf-8-sig').splitlines()[1] == (
+        'P1,"stock_out, below_reorder",inventory_transfer'
+    )
+
+
+def test_every_coded_figure_has_a_spanish_name() -> None:
+    """#425: each key the detail writes in a coded column is named: the movement types, the stock
+    flags, the buckets, a fiscal document's type and status, a commission's status and movement."""
+    names = exports.CODED_NAMES
+    assert set(names['flags']) == {
+        DetailFlag.STOCK_OUT, DetailFlag.BELOW_REORDER, DetailFlag.DEAD, DetailFlag.SLOW,
+        DetailFlag.UNCOSTED,
+    }  # fmt: skip
+    assert names['flags']['slow'] == 'Lento'
+    assert names['source']['sales_order'] == 'Pedido'
+    assert names['source']['customer_refund'] == 'Devolución'
+    assert names['source']['delivery_itinerary'] == 'Itinerario de reparto'
+    assert set(names['bucket']) == {'current', '1-30', '31-60', '61-90', '90+'}
+    assert set(names['due_bucket']) == {'overdue', '1-7', '8-30', '31-60', '60+'}
+    assert set(names['status']) == {'stamped', 'cancelled', 'pending', 'provisional', 'closed'}
+    assert set(names['movement']) == {'sale', 'refund'}
+    coded = {c.key for columns in exports.FIGURE_COLUMNS.values() for c in columns}
+    assert set(names) - {'source'} <= coded
+
+
+@pytest.mark.parametrize(
+    ('kind', 'flag', 'vat', 'included'),
+    [
+        (DetailKind.RECEIVABLES, None, 'excluded', True),
+        (DetailKind.RECEIVABLES, DetailFlag.OVERDUE, 'excluded', True),
+        (DetailKind.ORDERS, DetailFlag.OVERDUE, 'excluded', True),
+        (DetailKind.PAYMENTS, None, 'excluded', True),
+        (DetailKind.COMMISSION_LINES, None, 'excluded', True),
+        (DetailKind.ORDERS, None, 'excluded', False),
+        (DetailKind.LINES, None, 'excluded', False),
+        (DetailKind.LINES, None, 'included', True),
+        (DetailKind.INVOICES, None, 'included', True),
+        (DetailKind.PAYMENTS, None, 'included', True),
+        (DetailKind.PURCHASES, None, 'included', False),
+        (DetailKind.STOCK, None, 'included', False),
+        (DetailKind.MOVEMENTS, None, 'included', False),
+    ],
+)
+def test_the_lists_that_ignore_vat_say_what_their_amounts_hold(
+    kind: DetailKind, flag: DetailFlag | None, vat: str, included: bool
+) -> None:
+    """#427: the lists whose amounts always include VAT never say "Sin IVA", and those that never
+    do never say "Incluido"; every other list says what `vat` asks."""
+    request = _detail(kind, flag=flag, vat=vat)
+
+    assert exports._vat_included(request) is included
+
+
+def test_columns_that_never_apply_are_left_out() -> None:
+    """#425, #427: no document, customer, salesperson, amount, margin or payment method on a stock
+    pair; no product, cost, margin or payment method on an open order's balance."""
+    stock = [c.key for c in exports.detail_columns(True, DetailKind.STOCK)]
+    receivable = [c.key for c in exports.detail_columns(True, DetailKind.RECEIVABLES)]
+
+    assert stock == ['facility', 'product_code', 'product_name', 'quantity', 'cost']
+    assert receivable == [
+        'document_id', 'folio', 'date', 'facility', 'customer', 'customer_name', 'salesperson',
+        'salesperson_name', 'amount',
+    ]  # fmt: skip
+    movements = [c.key for c in exports.detail_columns(True, DetailKind.MOVEMENTS)]
+    assert movements == [
+        'document_id', 'folio', 'date', 'facility', 'product_code', 'product_name', 'quantity',
+    ]  # fmt: skip

@@ -17,11 +17,11 @@ import json
 import logging
 import os
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import anyio
 import xlsxwriter
@@ -34,8 +34,10 @@ from app.core.config import settings
 from app.core.deps import CurrentUser
 from app.core.error_codes import ErrorCode
 from app.core.errors import DomainError, not_found
+from app.enums import TransactionType
 from app.models.analytics import AnalyticsExport, AnalyticsView
 from app.models.core import Employee, Facility, Warehouse
+from app.models.product import Product
 from app.rendering import formatting
 from app.schemas import ListResponse
 from app.schemas.analytics import (
@@ -60,7 +62,7 @@ from app.schemas.analytics import (
     Grain,
     MeasureKey,
 )
-from app.services import fk_expansion, print_contexts
+from app.services import fk_expansion, kardex_service, print_contexts
 from app.services.analytics import customer, dashboard, detail, engine, kardex
 from app.services.analytics.catalog import MEASURE_FAMILIES, MEASURES, Family
 
@@ -113,6 +115,16 @@ class Column:
     key: str
     label: str
     unit: str  # text | int | date | datetime | money | quantity | count | ratio
+    #: A coded text column's Spanish names by key, which XLSX and PDF write (#425); the CSV keeps
+    #: the keys.
+    names: dict[str, str] | None = None
+
+
+class Figure(NamedTuple):
+    """A number on the cover sheet, written as a typed cell in its unit's format (#425)."""
+
+    value: Decimal
+    unit: str
 
 
 @dataclass
@@ -121,7 +133,7 @@ class Table:
     columns: list[Column]
     rows: list[list[Any]]
     totals: list[Any] | None
-    cover: list[tuple[str, str]] = field(default_factory=list)
+    cover: list[tuple[str, str | Figure]] = field(default_factory=list)
 
 
 def export_mode(format_: ExportFormat, rows: int) -> str:
@@ -182,8 +194,29 @@ def write_csv(table: Table, path: Path | io.BytesIO) -> None:
         path.write_bytes(data)
 
 
+def labelled(table: Table) -> Table:
+    """The table as XLSX and PDF write it: each coded value by its Spanish name, each key of a
+    list joined by ", " (a stock pair's flags) by its own (#425). The CSV keeps the keys."""
+    coded = [(index, c.names) for index, c in enumerate(table.columns) if c.names]
+    if not coded:
+        return table
+    rows = [list(row) for row in table.rows]
+    for row in rows:
+        for index, names in coded:
+            if isinstance(row[index], str):
+                row[index] = ', '.join(names.get(key, key) for key in row[index].split(', '))
+    return replace(table, rows=rows)
+
+
+def _number_format(unit: str, number: float) -> str:
+    """The format of a number cell: a whole quantity takes the count's, so 12 shows as `12`, not
+    `12.` (#424)."""
+    return 'count' if unit == 'quantity' and number.is_integer() else unit
+
+
 def write_xlsx(table: Table, path: Path | io.BytesIO) -> None:
     """A "Resumen" cover sheet and a "Datos" sheet of typed cells, written as a stream."""
+    table = labelled(table)
     workbook = xlsxwriter.Workbook(path, {'constant_memory': True, 'in_memory': False})
     bold = workbook.add_format({'bold': True})
     formats = {unit: workbook.add_format({'num_format': f}) for unit, f in CELL_FORMATS.items()}
@@ -198,7 +231,11 @@ def write_xlsx(table: Table, path: Path | io.BytesIO) -> None:
     cover.write(0, 0, table.title, bold)
     for index, (name, value) in enumerate(table.cover, start=2):
         cover.write_string(index, 0, name, bold)
-        cover.write_string(index, 1, value)
+        if isinstance(value, Figure):
+            number = float(value.value)
+            cover.write_number(index, 1, number, formats[_number_format(value.unit, number)])
+        else:
+            cover.write_string(index, 1, value)
 
     sheet = workbook.add_worksheet('Datos')
     for index, width in enumerate(column_widths(table)):
@@ -229,7 +266,10 @@ def _write_row(
         elif column.unit in ('money', 'quantity', 'count', 'ratio', 'int') and not isinstance(
             value, str
         ):
-            sheet.write_number(number, index, float(value), formats.get(column.unit))
+            figure = float(value)
+            sheet.write_number(
+                number, index, figure, formats.get(_number_format(column.unit, figure))
+            )
         elif column.unit in ('date', 'datetime') and isinstance(value, (date, datetime)):
             moment = (
                 value
@@ -298,7 +338,7 @@ def query_table(result: AnalyticsQueryResponse, cover: list[tuple[str, str]]) ->
 
 
 def detail_columns(cost: bool, kind: DetailKind) -> list[Column]:
-    """Spec 037's columns. A payment has no product, so its export leaves those out (#394)."""
+    """Spec 037's columns, less those that never apply to the kind (`LEFT_OUT`)."""
     columns = [
         Column('document_id', 'Documento', 'int'),
         Column('folio', 'Folio', 'text'),
@@ -313,15 +353,31 @@ def detail_columns(cost: bool, kind: DetailKind) -> list[Column]:
         Column('quantity', 'Cantidad', 'quantity'),
         Column('amount', 'Importe', 'money'),
     ]
-    if kind is DetailKind.PAYMENTS:
-        columns = [c for c in columns if c.key not in PRODUCT_KEYS]
     if cost:
         columns += [Column('cost', 'Costo', 'money'), Column('margin', 'Margen', 'money')]
-    return columns + [Column('payment_method', 'Forma de pago', 'int')]
+    columns.append(Column('payment_method', 'Forma de pago', 'int'))
+    return [c for c in columns if c.key not in LEFT_OUT.get(kind, set())]
 
 
 #: The product columns, empty on a payment.
 PRODUCT_KEYS = {'product_code', 'product_name', 'quantity'}
+#: The spec 037 columns that never apply to a kind, left out of its export with their names: a
+#: payment has no product (#394); a stock pair no document, date, customer, salesperson, amount,
+#: margin or payment method (#425); an open order's balance no product, cost, margin or payment
+#: method (#427); a ledger movement no customer, salesperson, amount, cost, margin or payment
+#: method.
+LEFT_OUT = {
+    DetailKind.PAYMENTS: PRODUCT_KEYS,
+    DetailKind.STOCK: {
+        'document_id', 'folio', 'date', 'customer', 'customer_name', 'salesperson',
+        'salesperson_name', 'amount', 'margin', 'payment_method',
+    },
+    DetailKind.RECEIVABLES: {*PRODUCT_KEYS, 'cost', 'margin', 'payment_method'},
+    DetailKind.MOVEMENTS: {
+        'customer', 'customer_name', 'salesperson', 'salesperson_name', 'amount', 'cost',
+        'margin', 'payment_method',
+    },
+}  # fmt: skip
 #: The name written beside each id column of a detail export (#394), keyed by the id column; the
 #: salesperson's is the item's own `salesperson_name`.
 NAME_COLUMNS = {
@@ -482,7 +538,9 @@ def detail_table(
     payments and lines add theirs (#394), and totals every column its `sums` names."""
     columns = detail_columns(cost, kind)
     figures = [
-        c for c in FIGURE_COLUMNS.get(kind, []) if cost or c.key not in detail.SENSITIVE_VALUES
+        replace(c, names=CODED_NAMES.get(c.key))
+        for c in FIGURE_COLUMNS.get(kind, [])
+        if cost or c.key not in detail.SENSITIVE_VALUES
     ]
     if kind in WAREHOUSE_KINDS:
         columns.append(Column('warehouse', 'Almacén', 'int'))
@@ -509,25 +567,23 @@ def detail_table(
     sums = result.sums
     summed = SUMMED if kind not in FIGURE_COLUMNS else [c.key for c in columns]
     totals = [
-        'TOTAL'
-        if c.key == 'document_id'
-        else sums.get(c.key)
-        if c.key in summed
-        else None
-        for c in columns
+        'TOTAL' if index == 0 else sums.get(c.key) if c.key in summed else None
+        for index, c in enumerate(columns)
     ]
-    columns[0] = Column('document_id', 'Documento', 'text')
+    if columns[0].key == 'document_id':
+        columns[0] = Column('document_id', 'Documento', 'text')
     return Table(title, columns, rows, totals, cover)
 
 
 def kardex_table(
-    result: AnalyticsKardexResponse, cost: bool, cover: list[tuple[str, str]]
+    result: AnalyticsKardexResponse, cost: bool, cover: list[tuple[str, str]], product: Product
 ) -> Table:
-    """Every entry of the range with its running balance; the value column with cost only."""
+    """Every entry of the range with its running balance; the value column with cost only. The
+    cover names the product and warehouse and writes its figures as numbers (#425)."""
     columns = [
         Column('date', 'Fecha', 'datetime'),
         Column('movement_type', 'Tipo', 'int'),
-        Column('source', 'Movimiento', 'text'),
+        Column('source', 'Movimiento', 'text', CODED_NAMES['source']),
         Column('reference', 'Referencia', 'int'),
         Column('document_id', 'Documento', 'int'),
         Column('folio', 'Folio', 'text'),
@@ -554,22 +610,21 @@ def kardex_table(
         for c in columns
     ]  # fmt: skip
     columns[0] = Column('date', 'Fecha', 'text')
-    lines = [
-        ('Producto', str(result.product)),
-        ('Almacén', str(result.warehouse)),
-        ('Saldo inicial', format(result.opening, 'f')),
-        ('Entradas', format(result.units_in, 'f')),
-        ('Salidas', format(result.units_out, 'f')),
+    lines: list[tuple[str, str | Figure]] = [
+        ('Producto', f'{product.code} {product.name}'),
+        ('Almacén', result.warehouse_name or ''),
+        ('Saldo inicial', Figure(result.opening, 'quantity')),
+        ('Entradas', Figure(result.units_in, 'quantity')),
+        ('Salidas', Figure(result.units_out, 'quantity')),
         *cover,
     ]
     if cost:
-        unit = '' if result.unit_cost is None else format(result.unit_cost, 'f')
-        lines.append(('Costo unitario', unit or 'Sin costo'))
         for label, amount in (
+            ('Costo unitario', result.unit_cost),
             ('Valor inicial', result.opening_value),
             ('Valor final', result.closing_value),
         ):
-            lines.append((label, 'Sin costo' if amount is None else format(amount, 'f')))
+            lines.append((label, 'Sin costo' if amount is None else Figure(amount, 'money')))
     return Table('Kardex', columns, rows, totals, lines)
 
 
@@ -736,7 +791,8 @@ async def build_table(
             found = await kardex.read(db, checked.request, cost=cost, everything=not count_only)
             if count_only:
                 return found.total, None
-            return found.total, kardex_table(found, cost, cover)
+            product = await db.get(Product, checked.request.product)
+            return found.total, kardex_table(found, cost, cover, product)
         case ExportSource.CUSTOMER:
             answer = await customer.build(
                 db, checked.request, _checked_user(checked), checked.families
@@ -936,6 +992,40 @@ VALUE_NAMES: dict[DimensionKey, dict[Any, str]] = {
         10: 'Itinerario de reparto', 12: 'Conteo físico', 13: 'Entrega en mostrador',
     },
 }  # fmt: skip
+#: The coded text columns of the detail and kardex exports in Spanish, by column key (#425): a
+#: movement's source by its type as mbe-ui's `kardexSourceLabel` names it ("Movimiento" for one it
+#: doesn't know), a stock pair's flags as Existencias' views name them, the buckets, a fiscal
+#: document's type and status and a commission's status as `VALUE_NAMES` does, a commission line's
+#: movement and a payment's verification.
+CODED_NAMES: dict[str, dict[str, str]] = {
+    'source': {
+        kardex_service.source_name(type_): VALUE_NAMES[DimensionKey.MOVEMENT_TYPE].get(
+            type_, 'Movimiento'
+        )
+        for type_ in TransactionType
+    }
+    | {'unknown': 'Movimiento'},
+    'flags': {
+        DetailFlag.STOCK_OUT: 'Agotado', DetailFlag.BELOW_REORDER: 'Por reabastecer',
+        DetailFlag.DEAD: 'Sin movimiento', DetailFlag.SLOW: 'Lento',
+        DetailFlag.UNCOSTED: 'Sin costo',
+    },
+    'bucket': VALUE_NAMES[DimensionKey.AGING_BUCKET],
+    'due_bucket': VALUE_NAMES[DimensionKey.DUE_BUCKET],
+    'type': VALUE_NAMES[DimensionKey.DOCUMENT_TYPE],
+    'status': VALUE_NAMES[DimensionKey.DOCUMENT_STATUS]
+    | VALUE_NAMES[DimensionKey.COMMISSION_STATUS],
+    'movement': {'sale': 'Venta', 'refund': 'Devolución'},
+    'verified': {'true': 'Sí', 'false': 'No'},
+}  # fmt: skip
+#: The lists whose amounts ignore `vat`, and whether they include VAT (#427): open credit orders'
+#: balances, payments as tendered and commission lines (whose base is the line with VAT) do;
+#: purchase lines (before tax) and stock and movements (at cost) don't. Orders with flag
+#: `overdue` are balances too.
+VAT_FIXED = {
+    DetailKind.RECEIVABLES: True, DetailKind.PAYMENTS: True, DetailKind.COMMISSION_LINES: True,
+    DetailKind.PURCHASES: False, DetailKind.STOCK: False, DetailKind.MOVEMENTS: False,
+}  # fmt: skip
 #: The "none" value as mbe-ui shows it: "Sin agente" for an agent, else "Sin valor".
 NO_AGENT = {DimensionKey.SALES_AGENT, DimensionKey.SALESPERSON}
 
@@ -1011,6 +1101,17 @@ def _query_order(request: AnalyticsQueryRequest) -> list[tuple[str, str]]:
     return lines
 
 
+def _vat_included(request: Any) -> bool:
+    """Whether the amounts include VAT: as `vat` says, except on the lists that ignore it (#427)."""
+    if isinstance(request, AnalyticsDetailRequest):
+        if request.flag is DetailFlag.OVERDUE:
+            return True
+        if request.kind in VAT_FIXED:
+            return VAT_FIXED[request.kind]
+    vat = getattr(request, 'vat', None)
+    return vat is not None and vat.value == 'included'
+
+
 async def _cover(db: AsyncSession, checked: Checked) -> list[tuple[str, str]]:
     request = checked.request
     day = as_of(request)
@@ -1025,8 +1126,7 @@ async def _cover(db: AsyncSession, checked: Checked) -> list[tuple[str, str]]:
     lines.append(('Filtros', await _filter_names(db, request)))
     if isinstance(request, AnalyticsQueryRequest):
         lines += _query_order(request)
-    vat = getattr(request, 'vat', None)
-    lines.append(('IVA', 'Incluido' if vat is not None and vat.value == 'included' else 'Sin IVA'))
+    lines.append(('IVA', 'Incluido' if _vat_included(request) else 'Sin IVA'))
     lines.append(('Generado', local_now().isoformat(sep=' ', timespec='minutes')))
     lines.append(('Generado por', f'{checked.user_name} ({checked.user})'))
     return lines
@@ -1103,7 +1203,7 @@ async def render_pdf(db: AsyncSession, checked: Checked, answer: Any) -> bytes:
     """The PDF of a query, a detail or the dashboard (FR-052), on the spec 019 printing."""
     title = answer.title if isinstance(answer, Table) else 'Tablero'
     header = await print_contexts.header_context(db, checked.facility or 1, title, letter=True)
-    table = answer if isinstance(answer, Table) else None
+    table = labelled(answer) if isinstance(answer, Table) else None
     kpis, charts = ([], []) if table is not None else chart_data(answer)
     context = {
         'header': header,
