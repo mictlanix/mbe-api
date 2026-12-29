@@ -128,7 +128,7 @@ async def test_sales_hold_net_sales_refunds_payments_and_margin_with_comparison(
     sales = (await _customer(client))['sales']
 
     assert set(sales['definition']['measures']) == {
-        'net_sales', 'refunds', 'collected', 'gross_margin', 'margin_pct',
+        'net_sales', 'refunds', 'collected', 'gross_margin', 'margin_pct', 'cost_coverage',
     }  # fmt: skip
     assert sales['definition']['comparison'] == 'previous_period'
     values = sales['totals']['values']
@@ -262,11 +262,37 @@ async def test_margin_appears_only_with_the_cost_privilege(
     client: AsyncClient, db: AsyncSession, book: dict[str, int]
 ) -> None:
     await _as_clerk(db, SALES)
-    assert 'gross_margin' not in (await _customer(client))['sales']['totals']['values']
+    values = (await _customer(client))['sales']['totals']['values']
+    assert not {'gross_margin', 'margin_pct', 'cost_coverage'} & set(values)
 
     await _as_clerk(db, COST)
     values = (await _customer(client))['sales']['totals']['values']
-    assert {'gross_margin', 'margin_pct'} <= set(values)
+    assert {'gross_margin', 'margin_pct', 'cost_coverage'} <= set(values)
+
+
+async def test_cost_coverage_is_the_share_of_net_sales_with_a_cost(
+    client: AsyncClient, db: AsyncSession, book: dict[str, int]
+) -> None:
+    # A line with no cost: 150 of the 200 net sales without VAT have one (#421).
+    await sale(db, datetime(2026, 5, 20), [L('1', '58')], customer=CREDIT_CUSTOMER)
+
+    sales = (await _customer(client))['sales']
+
+    assert sales['totals']['values']['net_sales'] == '200.00'
+    assert sales['totals']['values']['cost_coverage'] == '0.7500'
+    queried = await client.post(f'{URL}/query', json=sales['definition'])
+    assert queried.json()['totals']['values']['cost_coverage'] == '0.7500'
+
+
+async def test_cost_coverage_is_null_without_net_sales(
+    client: AsyncClient, book: dict[str, int]
+) -> None:
+    values = (await _customer(client, start='2026-03-01', end='2026-03-31'))['sales']['totals'][
+        'values'
+    ]
+
+    assert values['net_sales'] == '0.00'
+    assert values['cost_coverage'] is None
 
 
 async def test_a_section_is_null_without_its_family(
