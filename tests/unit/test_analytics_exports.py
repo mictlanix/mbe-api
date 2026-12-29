@@ -288,3 +288,7 @@ def test_columns_that_never_apply_are_left_out() -> None:
         'document_id', 'folio', 'date', 'facility', 'customer', 'customer_name', 'salesperson',
         'salesperson_name', 'amount',
     ]  # fmt: skip
+    movements = [c.key for c in exports.detail_columns(True, DetailKind.MOVEMENTS)]
+    assert movements == [
+        'document_id', 'folio', 'date', 'facility', 'product_code', 'product_name', 'quantity',
+    ]  # fmt: skip

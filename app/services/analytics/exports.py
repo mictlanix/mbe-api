@@ -366,7 +366,8 @@ PRODUCT_KEYS = {'product_code', 'product_name', 'quantity'}
 #: The spec 037 columns that never apply to a kind, left out of its export with their names: a
 #: payment has no product (#394); a stock pair no document, date, customer, salesperson, amount,
 #: margin or payment method (#425); an open order's balance no product, cost, margin or payment
-#: method (#427).
+#: method (#427); a ledger movement no customer, salesperson, amount, cost, margin or payment
+#: method.
 LEFT_OUT = {
     DetailKind.PAYMENTS: PRODUCT_KEYS,
     DetailKind.STOCK: {
@@ -374,6 +375,10 @@ LEFT_OUT = {
         'salesperson_name', 'amount', 'margin', 'payment_method',
     },
     DetailKind.RECEIVABLES: {*PRODUCT_KEYS, 'cost', 'margin', 'payment_method'},
+    DetailKind.MOVEMENTS: {
+        'customer', 'customer_name', 'salesperson', 'salesperson_name', 'amount', 'cost',
+        'margin', 'payment_method',
+    },
 }  # fmt: skip
 #: The name written beside each id column of a detail export (#394), keyed by the id column; the
 #: salesperson's is the item's own `salesperson_name`.
