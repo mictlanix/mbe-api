@@ -824,8 +824,9 @@ class AnalyticsCustomerResponse(BaseModel):
     start: date
     end: date
     sales: AnalyticsQueryResponse | None = Field(
-        description='Net sales, refunds, collected (payments family) and margin (cost) for the '
-        'period, with the previous period. Null without the sales family.'
+        description='Net sales, refunds, collected (payments family), and margin, margin % and '
+        'cost coverage (cost) for the period, with the previous period; cost coverage is the share '
+        'of net sales the margin covers, null without net sales. Null without the sales family.'
     )
     receivable: AnalyticsQueryResponse | None = Field(
         description='Receivable, current and overdue at end, by aging bucket: now when end is '

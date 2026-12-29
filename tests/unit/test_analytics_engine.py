@@ -5,6 +5,8 @@ Spec 038, T003: the balance kind, over a fake balance fact.
 
 from datetime import date
 from decimal import Decimal
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -304,9 +306,13 @@ def _found(prepared: engine.Prepared) -> dict:
     return found
 
 
+#: No session: the label lookup (warehouse names, #422) finds nothing, so labels stay the ids.
+_NO_NAMES = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(all=lambda: [])))
+
+
 async def _answer(**kw: object):
     prepared = _prepared(**kw)
-    return await engine.assemble(None, prepared, _found(prepared))  # type: ignore[arg-type]
+    return await engine.assemble(_NO_NAMES, prepared, _found(prepared))  # type: ignore[arg-type]
 
 
 def _stock_slices(prepared: engine.Prepared) -> list[facts.Slice]:

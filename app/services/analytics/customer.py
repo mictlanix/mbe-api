@@ -94,7 +94,7 @@ async def build(
         if Family.PAYMENTS in held:
             measures.append(MeasureKey.COLLECTED)
         if Family.COST in held:
-            measures += [MeasureKey.GROSS_MARGIN, MeasureKey.MARGIN_PCT]
+            measures += [MeasureKey.GROSS_MARGIN, MeasureKey.MARGIN_PCT, MeasureKey.COST_COVERAGE]
         figures['sales'] = await run(measures=measures, comparison=Comparison.PREVIOUS_PERIOD)
         figures['top_products'] = await run(
             measures=[MeasureKey.NET_SALES, MeasureKey.UNITS], dimensions=[DimensionKey.PRODUCT],
