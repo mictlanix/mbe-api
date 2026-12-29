@@ -10,6 +10,8 @@ from typing import Any
 
 from httpx import AsyncClient
 
+from app.schemas.analytics import DetailKind
+from app.services.analytics import exports
 from tests.analytics_export import export
 
 URL = '/api/v1/analytics'
@@ -40,7 +42,8 @@ async def assert_export_matches(client: AsyncClient, detail: dict) -> list[dict[
     lines = list(reader)
     assert len(lines) == len(items) + 1  # and the TOTAL line
     for item, line in zip(items, lines, strict=False):
-        expected = {k: v for k, v in item.items() if k not in NOT_EXPORTED}
+        left_out = exports.LEFT_OUT.get(DetailKind(detail['kind']), set())
+        expected = {k: v for k, v in item.items() if k not in NOT_EXPORTED | left_out}
         if item['warehouse'] is None:
             expected.pop('warehouse')
         for key, value in item['figures']['values'].items():
