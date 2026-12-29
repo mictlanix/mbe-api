@@ -236,3 +236,17 @@ async def test_folios_cost_one_query_per_document_type(db: AsyncSession, issues:
 
     assert len(found.rows) == issues + 2
     assert len(selects) == 2, selects  # one for the issues, one for the transfer
+
+
+def test_a_purchase_order_s_folio_is_its_id() -> None:
+    """#423: a purchase order has no serial; its id is its folio, as in the purchases detail."""
+    from app.schemas.inventory import KardexDocument
+    from app.services import kardex_service
+
+    order = KardexDocument(type=int(kardex_service.T.PURCHASE_ORDER), id=512, facility=1)
+    issue = KardexDocument(type=int(kardex_service.T.INVENTORY_ISSUE), id=8674, serial=312)
+    transfer = KardexDocument(type=int(kardex_service.T.INVENTORY_TRANSFER), id=18735)
+    assert kardex_service.folio(order) == '512'
+    assert kardex_service.folio(issue) == '312'
+    assert kardex_service.folio(transfer) is None
+    assert kardex_service.folio(None) is None

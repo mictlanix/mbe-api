@@ -287,7 +287,7 @@ AnalyticsKardexRow:
   movement_value: Decimal | None   # NEW (#387): quantity × unit_cost, signed
 ```
 
-- **Folio** (#423): the document's `serial`, the number its own screen shows, as the `movements` detail's `folio` (sales order, customer refund, inventory issue, receipt (also an adjustment's), transfer, physical count, delivery pickup). Null when the entry does not resolve (`document_id` null), when that kind of document has no folio (a purchase order, an itinerary) or when the document was never numbered (some legacy transfers). `reference` and `document_id` are unchanged; the folios are read with the documents, one query per document type per page. The export gains a `folio` column after `document_id`.
+- **Folio** (#423): the document's `serial`, the number its own screen shows, as the `movements` detail's `folio` (sales order, customer refund, inventory issue, receipt (also an adjustment's), transfer, physical count, delivery pickup). Null when the entry does not resolve (`document_id` null), when that kind of document has no folio (an itinerary); a purchase order's folio is its id, as in the `purchases` detail (#399) or when the document was never numbered (some legacy transfers). `reference` and `document_id` are unchanged; the folios are read with the documents, one query per document type per page. The export gains a `folio` column after `document_id`.
 
 - **Balances:** `opening` is the balance before `start`; each page's first row continues from the rows skipped.
 - **Cost:** `unit_cost`, `value`, `movement_value`, `opening_value` and `closing_value` are present only with the cost privilege.

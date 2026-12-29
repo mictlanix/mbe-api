@@ -106,6 +106,16 @@ def references_by_type(entries: Iterable[Any]) -> dict[int, set[int]]:
     return dict(references)
 
 
+def folio(document: KardexDocument | None) -> str | None:
+    """The folio the analytics kardex and movements show: the document's serial, or a purchase
+    order's id, which is its folio (#399, #423)."""
+    if document is None:
+        return None
+    if document.type == T.PURCHASE_ORDER:
+        return str(document.id)
+    return None if document.serial is None else str(document.serial)
+
+
 def resolve(
     entries: Iterable[Any], documents_by_type: Mapping[int, Mapping[int, Document]]
 ) -> dict[int, KardexDocument]:
